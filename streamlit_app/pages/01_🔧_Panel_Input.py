@@ -199,13 +199,13 @@ def render_manual_input():
                 'rotation': True,
                 'pi_code': ''
             })
-            st.experimental_rerun()
+            st.rerun()
 
     with col2:
         if st.button("🗑️ Remove Last", help="Remove last row"):
             if len(st.session_state.panel_grid) > 0:
                 st.session_state.panel_grid.pop()
-                st.experimental_rerun()
+                st.rerun()
 
     with col3:
         if st.button("🔄 Reset Grid", help="Reset to default examples"):
@@ -222,7 +222,7 @@ def render_manual_input():
                     'pi_code': ''
                 }
             ]
-            st.experimental_rerun()
+            st.rerun()
 
     with col4:
         if st.button("📋 Load Template", help="Load common panel templates"):
@@ -427,7 +427,7 @@ def render_template_selector():
         if st.button("📥 Load Template", key="load_template_btn"):
             st.session_state.panel_grid = templates[selected_template].copy()
             st.success(f"✅ Loaded template: {selected_template}")
-            st.experimental_rerun()
+            st.rerun()
 
 def add_panels_from_grid():
     """Add all panels from grid to main panel list"""
@@ -478,7 +478,7 @@ def add_panels_from_grid():
     if error_count > 0:
         st.warning(f"⚠️ {error_count} panels failed to add")
 
-    st.experimental_rerun()
+    st.rerun()
 
 def render_file_input():
     """Render file input interface for text/CSV files"""
@@ -543,7 +543,7 @@ def render_file_input():
                     if st.button("📥 グリッドに読み込み", key="load_file_to_grid"):
                         load_file_data_to_grid(parsed_data)
                         st.success("✅ データをグリッドに読み込みました")
-                        st.experimental_rerun()
+                        st.rerun()
 
                 with col2:
                     if st.button("🚀 直接最適化実行", key="direct_optimize_file"):
@@ -834,7 +834,7 @@ def render_file_import():
                 if error_count > 0:
                     st.warning(f"⚠️ {error_count} panels failed to import")
                 
-                st.experimental_rerun()
+                st.rerun()
                 
         except Exception as e:
             st.error(f"Failed to read file: {str(e)}")
@@ -934,7 +934,7 @@ def render_current_panels():
                     # Remove all panels of this material
                     st.session_state.panels = [p for p in st.session_state.panels if p.material != material]
                     st.success(f"Cleared all {material} panels")
-                    st.experimental_rerun()
+                    st.rerun()
             
             with col2:
                 # Export material panels

@@ -17,7 +17,7 @@ import plotly.express as px
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
-from models.core_models import Panel
+from models.core_models import Panel, SteelSheet
 from models.batch_models import BatchOptimizationResult, ProcessingResult
 from processing.phase1_individual import IndividualMaterialProcessor
 from utils.session_manager import (
@@ -150,7 +150,7 @@ def render_pre_analysis():
                         material_type=material,
                         thickness=panel.thickness,
                         panels=[panel],
-                        sheet_template=st.session_state.sheet_templates.get(material)
+                        sheet_template=get_sheet_template(material, panel.thickness)
                     )
                     
                     strategy = test_batch.determine_optimization_type()
@@ -178,7 +178,7 @@ def render_pre_analysis():
                 if len(material_panels) == 1 and material_panels[0].quantity >= 4:
                     # Show expected results for single-panel cases
                     panel = material_panels[0]
-                    sheet = st.session_state.sheet_templates.get(material)
+                    sheet = get_sheet_template(material, panel.thickness)
                     
                     if sheet:
                         # Calculate expected panels per sheet
@@ -194,6 +194,13 @@ def render_pre_analysis():
                         
                         if panels_per_sheet == 4 and panel.cutting_width == 968 and panel.cutting_height == 712:
                             st.success("🎯 User's 968×712 case detected!")
+
+def get_sheet_template(material: str, thickness: float) -> SteelSheet:
+    """Sheet template for a material, falling back to the standard sheet the optimizer uses"""
+    template = st.session_state.sheet_templates.get(material)
+    if template is None:
+        template = SteelSheet(material=material, thickness=thickness)
+    return template
 
 def get_strategy_reason(panel: Panel, sheet) -> str:
     """Get human-readable reason for strategy selection"""
@@ -291,7 +298,7 @@ def render_optimization_execution():
             # Store execution flag in session state
             st.session_state.optimization_running = True
             st.session_state.optimization_start_time = time.time()
-            st.experimental_rerun()
+            st.rerun()
 
 def render_monitoring():
     """Render real-time monitoring during optimization"""

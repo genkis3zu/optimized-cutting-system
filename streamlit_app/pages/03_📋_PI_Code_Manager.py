@@ -14,7 +14,6 @@ project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
 from models.database_models import MaterialDatabase, PiCodeData
-from ui.page_headers import render_main_header
 
 
 def initialize_database():
@@ -288,10 +287,8 @@ def render_pi_code_list(db: MaterialDatabase):
 
 def main():
     """Main page function"""
-    render_main_header(
-        "📋 PIコード管理",
-        "PIコードの参照・検索・管理を行います"
-    )
+    st.title("📋 PIコード管理")
+    st.caption("PIコードの参照・検索・管理を行います")
 
     # Initialize database
     db = initialize_database()

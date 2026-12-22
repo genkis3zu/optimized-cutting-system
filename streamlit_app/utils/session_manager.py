@@ -8,6 +8,7 @@ Streamlit アプリのセッション状態管理
 import streamlit as st
 from typing import List, Optional, Dict, Any
 from dataclasses import asdict
+import datetime
 import sys
 from pathlib import Path
 
@@ -167,7 +168,6 @@ def save_optimization_results(results: BatchOptimizationResult):
     st.session_state.optimization_results = results
     
     # Add to history with timestamp
-    import datetime
     history_entry = {
         'timestamp': datetime.datetime.now(),
         'panel_count': len(st.session_state.panels),

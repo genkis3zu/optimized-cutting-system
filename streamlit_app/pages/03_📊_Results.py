@@ -263,8 +263,7 @@ def create_cutting_plan_visualization(placement: PlacementResult):
         x0=0, y0=0,
         x1=placement.sheet.width, y1=placement.sheet.height,
         line=dict(color="black", width=3),
-        fillcolor="lightgray",
-        fillalpha=0.1
+        fillcolor="rgba(211, 211, 211, 0.1)"
     )
     
     # Color palette for panels
@@ -282,8 +281,7 @@ def create_cutting_plan_visualization(placement: PlacementResult):
             x1=placed_panel.x + placed_panel.actual_width,
             y1=placed_panel.y + placed_panel.actual_height,
             line=dict(color=color, width=2),
-            fillcolor=color,
-            fillalpha=0.6
+            fillcolor=color.replace("rgb(", "rgba(").replace(")", ",0.6)")
         )
         
         # Panel label

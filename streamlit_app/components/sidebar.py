@@ -205,7 +205,7 @@ def render_sheet_templates():
                     cost_per_sheet=new_cost
                 )
                 st.success(f"Updated {selected_material} template")
-                st.experimental_rerun()
+                st.rerun()
 
 def render_quick_actions():
     """Render quick action buttons"""
@@ -221,7 +221,7 @@ def render_quick_actions():
         from utils.session_manager import clear_all_panels
         clear_all_panels()
         st.success("All panels cleared!")
-        st.experimental_rerun()
+        st.rerun()
     
     # Export data
     if st.button("💾 Export Session", help="Download current session data"):
