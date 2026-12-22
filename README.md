@@ -1,5 +1,79 @@
 # 鋼板切断最適化システム / Steel Cutting Optimization System
 
+> **Rust版へ移行中です。** 新しい実装は `crates/` にあります。Streamlit版 (`app.py`, `pages/`, `streamlit_app/`, `core/` など) は最後のコミットで最適化エンジンが削除されたままで、最適化を最後まで実行できません。参照用に残しています。
+
+## Rust版 (cutopt)
+
+パネル一覧を読み、材質ごとに在庫の鋼板サイズを選んでギロチンカットで配置します。デスクトップアプリとCLIがあり、計算部分は共通です。
+
+| クレート | 役割 |
+|---|---|
+| `crates/cutopt-core` | パーサ、PI展開、ギロチン配置、母材選択、レポート生成。ファイルI/Oなし |
+| `crates/cutopt-desktop` | デスクトップアプリ (Tauri)。画面は `ui/` のHTML/CSS/JSで、ビルド時に実行ファイルへ埋め込みます |
+| `crates/cutopt-cli` | `cutopt` コマンド |
+
+### デスクトップアプリ
+
+```bash
+cargo build -p cutopt-desktop --release
+```
+
+`target/release/cutopt-desktop` (Windowsでは `cutopt-desktop.exe`) がそのまま起動できます。Windowsでは WebView2 ランタイム (Windows 11 は標準搭載)、Linuxでは `libwebkit2gtk-4.1` が必要です。GitHub Actions の `build` ワークフローが Windows 用の exe を成果物 `cutopt-windows` として出力します。
+
+- 入力: ファイルを開く / ウィンドウへドロップ / テキスト貼り付け (Excelからのコピーも可)。UTF-8、UTF-16、Shift_JIS を自動判別します
+- 材料: 登録してある鋼板サイズを表で一覧・編集します。セルの直接編集、列での並べ替え、材質や資材コードでの絞り込み、Excelでコピーした範囲の貼り付け、CSVの取込と保存、「元に戻す」ができます。「使用」を外した鋼板は登録したまま板取りに使いません。入力を読み込むと、その注文で必要な材質ごとに使える鋼板サイズの数を表示します
+- 配置アルゴリズムを選べます (自動 / FFD / BFD / BLF)。結果には全アルゴリズムの比較表が出て、そこから切り替えられます。自動は全パターンの探索に加えて他の3方式も試し、最も良いものを採用します
+- 鋼板サイズの選び方を選べます: 歩留まり優先 (端材が最も少ない鋼板) / 枚数優先 (最も多く取れる鋼板。使用枚数と切断回数を抑えます)
+- 色と材質: 注文の「色」と板取りする「材質」の対応を表で編集します (例: 色 KWN-20 は材質 SECC の鋼板から取る)。今回の入力で使える鋼板がない材質も表示します
+- 切断代・端部余白・回転可否・登録のない材質の扱いを左側で変更でき、結果表示中は変更のたびに再計算します
+- 結果: 歩留まり、使用鋼板一覧 (鋼板サイズごとの枚数)、鋼板ごとの配置図。図をクリックすると拡大して切断手順を表示します
+- 残材: 鋼板ごとの未使用の残り (各辺50mm以上) を配置図に破線で示し、「未使用の残材」表に寸法と枚数をまとめます
+- 出力: HTMLレポート、使用鋼板一覧TSV、パネル別TSV、未使用の残材TSV、JSON、印刷
+- マスタ (PIコード・材料在庫・材質マッピング) は実行ファイルに内蔵しています。材料表の編集内容はこのPCに保存されます。フォルダを指定すると、その中の `pi_codes.json` / `material_inventory.json` / `material_mapping.json` を優先して使い、材料表の編集もそのフォルダに保存します
+- 日本語フォントは BIZ UDPゴシックを同梱しています (SIL Open Font License、`crates/cutopt-desktop/ui/fonts/OFL.txt`)
+
+### CLI
+
+```bash
+cargo build --release
+```
+
+```bash
+./target/release/cutopt sample_data/input.txt \
+  --pi data/pi_codes.json \
+  --inventory config/material_inventory.json \
+  --mapping config/material_mapping.json \
+  --html out/report.html --json out/result.json --tsv out/result.tsv
+```
+
+- 主なオプション: `--algorithm auto|ffd|bfd|blf`、`--kerf 3` (切断代mm)、`--margin 0` (端部余白mm)、`--no-rotation`、`--default-sheet none`、`--stock-choice yield|pieces` (鋼板サイズの選び方)、`--stock-tsv FILE` (使用鋼板一覧)、`--offcut-tsv FILE` (未使用の残材)
+- 未配置が残ると終了コード 2 を返します
+
+### 計算の流れ
+
+- PIコードで完成寸法を展開寸法に変換します (展開寸法 = 完成寸法 + PIコードのW/H加算。`sample_data/output.txt` の実績27行と一致することをテストで確認しています)
+- 材質名・色は `material_mapping.json` で在庫の材質に読み替えます (KW-90 → KW90、色 KWN-20 → SECC)
+- 幅が鋼板より広くても、90°回せば入るパネル (例: 1932×171) は回して取ります
+- 材質×板厚ごとに、在庫にある鋼板サイズへ1枚分を詰め、歩留まりが最も高いサイズ (枚数優先では最も多く取れるサイズ) を採用する、を繰り返します
+- 在庫のない材質は標準鋼板 1500×3100 で計算します (オフにすると未配置扱い)
+
+### テスト
+
+```bash
+cargo test
+```
+
+```bash
+cargo test --workspace
+```
+
+1つ目はコアとCLIだけ、2つ目はデスクトップアプリも含みます (WebViewの開発ライブラリが必要)。画面の動作確認は `crates/cutopt-desktop/e2e/run.sh` で、ビルド済みのアプリを仮想ディスプレイ上で起動して WebDriver で操作します (Linuxのみ)。
+
+---
+
+以下は旧Streamlit版の説明です。
+
+
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![Streamlit](https://img.shields.io/badge/streamlit-1.28+-red.svg)](https://streamlit.io/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)

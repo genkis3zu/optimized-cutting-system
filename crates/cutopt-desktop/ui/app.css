@@ -1,0 +1,281 @@
+/* Colours (--bg, --card, --ink, …) come from the report palette that app.js
+   loads from the Rust side, so the window and saved reports match. */
+
+/* BIZ UDPGothic ships with the app, so Japanese text looks the same on every
+   PC. Licence: fonts/OFL.txt. */
+@font-face {
+  font-family: "BIZ UDPGothic App";
+  src: url("fonts/BIZUDPGothic-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+}
+@font-face {
+  font-family: "BIZ UDPGothic App";
+  src: url("fonts/BIZUDPGothic-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: block;
+}
+
+* { box-sizing: border-box; }
+
+/* `hidden` must win over the display values set below. */
+[hidden] { display: none !important; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.6 "BIZ UDPGothic App", "BIZ UDPGothic", "Meiryo", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+/* The report markup names system fonts for saved files; in the window it
+   uses the bundled font like everything else. */
+body .report { font-family: inherit; }
+
+body.app-loading { visibility: hidden; }
+
+button, input, textarea, select { font: inherit; color: inherit; }
+
+button {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.app-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+button.app-primary:hover:not(:disabled) { filter: brightness(1.08); }
+
+input[type="number"], input[type="search"], textarea, select {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  width: 100%;
+}
+input.app-invalid { border-color: #d1242f; }
+input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
+code { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px; font-family: ui-monospace, "Cascadia Mono", Consolas, "MS Gothic", monospace; overflow-wrap: anywhere; }
+.app-side code { font-size: 11px; }
+
+/* Top bar */
+.app-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 20px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+.app-title { font-size: 16px; font-weight: 700; white-space: nowrap; }
+.app-title span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+.app-actions { display: flex; gap: 8px; }
+
+/* Body: settings on the left, tabs on the right */
+.app-body { flex: 1; display: flex; min-height: 0; }
+
+.app-side {
+  width: 280px;
+  flex: none;
+  overflow-y: auto;
+  padding: 8px 18px 18px;
+  background: var(--card);
+  border-right: 1px solid var(--line);
+}
+.app-side section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.app-side section:last-child { border-bottom: 0; }
+.app-side h3 { margin: 0 0 10px; font-size: 13px; color: var(--muted); font-weight: 600; }
+
+.app-field { display: block; margin-bottom: 10px; }
+.app-field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+.app-check { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; cursor: pointer; }
+.app-size { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.app-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.app-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.app-muted { color: var(--muted); }
+
+.app-master { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 13px; }
+.app-master dt { color: var(--muted); }
+.app-master dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.app-problems { margin: 10px 0 0; padding: 8px 10px 8px 26px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px; font-size: 12px; }
+
+.app-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+.app-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--line);
+}
+.app-tab {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 6px 14px 9px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.app-tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.app-tab span { margin-left: 6px; font-weight: 400; font-size: 12px; color: var(--muted); }
+.app-tab-actions { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding-bottom: 8px; }
+.app-tab-actions button { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+.app-tab-actions .app-muted { font-size: 12px; }
+.app-stale { font-size: 12px; color: var(--muted); }
+
+.app-pane { flex: 1; overflow: auto; padding: 20px; }
+
+/* Input tab */
+.app-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 34px 20px;
+  border: 2px dashed var(--line);
+  border-radius: 12px;
+  text-align: center;
+  color: var(--muted);
+}
+.app-drop strong { color: var(--ink); font-size: 15px; }
+.app-drop.app-compact { padding: 12px 20px; }
+.app-drop.app-compact span { display: none; }
+.app-drop.app-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+
+.app-paste { margin-top: 14px; }
+.app-paste summary { cursor: pointer; color: var(--accent); }
+.app-paste textarea { margin-top: 8px; font-family: ui-monospace, "Cascadia Mono", "MS Gothic", monospace; font-size: 13px; resize: vertical; }
+
+.app-input-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin: 22px 0 10px; }
+.app-input-head h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+
+.app-warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 10px 16px; margin-bottom: 12px; }
+.app-warn ul { margin: 4px 0; padding-left: 20px; }
+
+.app-tablewrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.app-table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.app-table th, .app-table td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.app-table th { color: var(--muted); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--card); }
+.app-table .n { text-align: right; }
+.app-table tr:last-child td { border-bottom: 0; }
+
+.app-sortable th[data-sort] { cursor: pointer; user-select: none; }
+.app-sortable th[data-sort]:hover { color: var(--ink); }
+.app-sortable th[aria-sort="ascending"]::after { content: " ▲"; font-size: 10px; }
+.app-sortable th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
+
+/* Materials tab: a spreadsheet-like grid */
+#pane-materials { display: flex; flex-direction: column; }
+.app-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.app-toolbar input[type="search"] { width: 240px; }
+.app-toolbar select { width: auto; min-width: 150px; }
+.app-toolbar button { padding: 5px 12px; font-size: 13px; }
+.app-toolbar .app-check { margin: 0; }
+.app-spacer { flex: 1; }
+
+.app-needs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.app-need { padding: 3px 10px; font-size: 12px; border-radius: 999px; }
+.app-need[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.app-need.app-short { background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; }
+
+.app-gridwrap { flex: 1; min-height: 200px; overflow: auto; }
+.app-grid { border-collapse: separate; border-spacing: 0; }
+.app-grid th { top: 0; z-index: 1; border-bottom: 1px solid var(--line); }
+.app-grid td { padding: 0; border-right: 1px solid var(--line); }
+.app-grid td:last-child, .app-grid th:last-child { border-right: 0; }
+.app-grid td.app-readonly { padding: 0 10px; color: var(--muted); }
+.app-grid td.app-center, .app-grid th:first-child { text-align: center; }
+.app-grid input[type="text"] {
+  width: 100%;
+  min-width: 72px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.app-grid td.n input { text-align: right; }
+.app-grid input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--card); }
+.app-grid tr.app-off input[type="text"], .app-grid tr.app-off td.app-readonly { color: var(--muted); }
+.app-grid tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.app-grid .app-delete { border: 0; background: none; padding: 2px 10px; color: var(--muted); font-size: 15px; line-height: 1; }
+.app-grid .app-delete:hover { color: #d1242f; }
+.app-empty { padding: 18px; text-align: center; color: var(--muted); }
+#pane-materials > .app-hint { margin-top: 10px; }
+
+/* Algorithm comparison above the report */
+.app-compare { margin-bottom: 22px; }
+.app-compare h2 { margin: 0 0 8px; font-size: 15px; }
+.app-compare tr.app-current td { font-weight: 700; }
+.app-compare td button { padding: 2px 10px; font-size: 12px; }
+.app-compare .app-chosen { color: var(--accent); font-size: 12px; }
+
+.app-dialog {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 22px;
+  background: var(--card);
+  color: var(--ink);
+  width: min(520px, 92vw);
+}
+.app-dialog::backdrop { background: rgb(0 0 0 / 0.5); }
+.app-dialog h3 { margin: 0 0 10px; font-size: 16px; }
+
+/* Result tab: the report markup brings its own styles; these add the zoom. */
+#result .sheetcard { cursor: zoom-in; }
+#result .sheetcard:hover { border-color: var(--accent); }
+#result .sheetcard details { cursor: auto; }
+
+.app-zoom {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  background: var(--card);
+  color: var(--ink);
+  width: min(920px, 94vw);
+  max-height: 92vh;
+}
+.app-zoom::backdrop { background: rgb(0 0 0 / 0.5); }
+.app-zoom form { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+.app-zoom .sheetcard { border: 0; padding: 0; display: grid; grid-template-columns: auto minmax(220px, 1fr); gap: 0 22px; align-items: start; }
+.app-zoom .sheetcard header, .app-zoom .sheetcard .meta, .app-zoom .sheetcard details { grid-column: 2; }
+.app-zoom .sheetcard svg { grid-column: 1; grid-row: 1 / span 4; margin: 0; max-width: none; }
+.app-zoom .sheetcard details { font-size: 13px; }
+
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  max-width: min(720px, 90vw);
+  padding: 10px 18px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--bg);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+  overflow-wrap: anywhere;
+  z-index: 10;
+}
+.app-toast.app-error { background: #b3261e; color: #fff; }
+
+/* Printing gives the report only. */
+@media print {
+  html, body { height: auto; display: block; background: #fff; }
+  .app-bar, .app-side, .app-tabs, #pane-input, #pane-materials, #pane-aliases, .app-compare, .app-toast, .app-zoom, .app-dialog { display: none !important; }
+  .app-body, .app-main { display: block; }
+  .app-pane { overflow: visible; padding: 0; }
+}
