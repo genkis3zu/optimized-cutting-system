@@ -25,7 +25,9 @@ from utils.session_manager import (
     remove_panel,
     get_material_summary,
     get_cached_material_options,
-    get_cached_thickness_options
+    get_cached_thickness_options,
+    get_optimization_constraints,
+    save_optimization_results
 )
 from components.sidebar import render_sidebar
 
@@ -698,7 +700,11 @@ def load_file_data_to_grid(parsed_data: List[Dict[str, Any]]):
 def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
     """Execute optimization directly from file data"""
     try:
-        processor = IntegratedProcessor()
+        # Same settings as the Optimization page: the sidebar's kerf and sheet templates
+        processor = IntegratedProcessor(
+            kerf_width=get_optimization_constraints().kerf_width,
+            sheet_templates=st.session_state.sheet_templates
+        )
 
         # Convert to DimensionInput format
         input_data = []
@@ -720,6 +726,19 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
         with st.spinner("最適化処理を実行中..."):
             result = processor.process_complete_workflow(input_data)
 
+        # Rows that could not be turned into panels
+        rejected = processor.dimension_processor.rejected_inputs
+        if rejected:
+            st.warning(f"⚠️ {len(rejected)}行を取り込めませんでした")
+            for item in rejected[:10]:
+                st.text(f"  • {item.input_data.panel_id}: {item.reason}")
+            if len(rejected) > 10:
+                st.caption(f"... ほか {len(rejected) - 10} 行")
+
+        if not result.individual_optimization_result.processing_results:
+            st.error("有効なパネルがないため、最適化を実行できませんでした")
+            return
+
         # Show results
         report = processor.get_processing_report(result)
 
@@ -737,8 +756,8 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
             if report['summary']['waste_reduction'] != "N/A":
                 st.metric("歩留まり向上", report['summary']['waste_reduction'])
 
-        # Store results in session state for further analysis
-        st.session_state['optimization_result'] = result
+        # Store results where the Results page reads them
+        save_optimization_results(result.individual_optimization_result)
         st.session_state['optimization_report'] = report
 
         st.info("📊 詳細な結果は「結果」ページでご確認いただけます")

@@ -6,6 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Steel Cutting Optimization System - A Streamlit-based application for optimizing steel panel cutting operations with guillotine cut constraints. The system minimizes material waste while respecting real-world manufacturing constraints.
 
+## Language
+
+Japanese is the base language: user-visible text in the app (labels, messages, exported documents) and
+commit messages / pull request descriptions are written in Japanese. Identifiers, session-state keys and
+file names stay in English.
+
 ## Development Commands
 
 ### Setup and Installation
@@ -73,13 +79,14 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
   - Maximum Width: 1500mm
   - Maximum Height: 3100mm
 - **Standard Sheet Size**: 1500mm × 3100mm
-- **Kerf (Cut Width)**: 3-5mm must be considered in calculations
+- **Kerf (Cut Width)**: set in the sidebar (default 3mm) and left between panels; `IntegratedProcessor` defaults to 0 when used without the UI
+- **PI code expansion**: cutting size = finished size + the PI code's W/H expansion. Plaster (プラスタ) and back plate (裏板) offsets belong to separate parts and are not added (checked against `sample_data/output.txt` by `tests/test_pi_expansion.py`)
 
 ### Module Responsibilities
 
 - **streamlit_app/**: The Streamlit application
   - `app.py`: Entry point (home page)
-  - `pages/`: Panel Input, Optimization, Results, PI Code Manager
+  - `views/`: Panel Input, Optimization, Results, PI Code Manager (registered in `app.py` via `st.navigation`; not named `pages/` so Streamlit does not auto-discover them)
   - `components/sidebar.py`: Sidebar (settings, sheet templates, quick actions)
   - `utils/session_manager.py`: Session state helpers
 

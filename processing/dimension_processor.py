@@ -132,7 +132,7 @@ class DimensionProcessor:
 
         # Validate dimensions
         if expanded_w < 50 or expanded_h < 50:
-            self._reject(input_item, f"Dimensions below 50mm minimum ({expanded_w}x{expanded_h})")
+            self._reject(input_item, f"展開寸法が最小値 50mm を下回っています（{expanded_w}×{expanded_h}mm）")
             return None
 
         if expanded_w > 1500 or expanded_h > 3100:

@@ -8,10 +8,10 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from tests.conftest import APP_DIR, PROJECT_ROOT
-from models.core_models import Panel
+from models.core_models import OptimizationConstraints, Panel, SteelSheet
 from processing.phase1_individual import IndividualMaterialProcessor
 
-PAGES = sorted(str(p) for p in (APP_DIR / "pages").glob("*.py"))
+PAGES = sorted(str(p) for p in (APP_DIR / "views").glob("*.py"))
 PANEL_INPUT = next(p for p in PAGES if "Panel_Input" in p)
 OPTIMIZATION = next(p for p in PAGES if "Optimization" in p)
 RESULTS = next(p for p in PAGES if "Results" in p)
@@ -79,3 +79,42 @@ def test_results_page_draws_cutting_plan():
     result = IndividualMaterialProcessor().process_all_materials(panels)
     at = run(RESULTS, panels=panels, optimization_results=result)
     assert errors(at) == []
+
+
+def sheets_used(at: AppTest) -> list:
+    return [len(sheet.panels)
+            for batch in at.session_state.optimization_results.processing_results
+            for sheet in batch.placement_results]
+
+
+@pytest.mark.parametrize("kerf, expected", [(0.0, [8]), (3.0, [3, 3, 2])])
+def test_optimization_uses_the_sidebar_kerf(kerf, expected):
+    """2 x 4 panels of 750x775 fill a 1500x3100 sheet only when no kerf is left."""
+    at = run(OPTIMIZATION,
+             panels=[Panel("k", 750, 775, 8, "SGCC", 6.0)],
+             optimization_constraints=OptimizationConstraints(kerf_width=kerf))
+    at = click(at, "最適化を開始")
+    assert errors(at) == []
+    assert sheets_used(at) == expected
+
+
+def test_optimization_uses_the_sidebar_sheet_template():
+    at = run(OPTIMIZATION,
+             panels=[Panel("a", 968, 712, 6, "SGCC", 6.0)],
+             optimization_constraints=OptimizationConstraints(kerf_width=0.0),
+             sheet_templates={"SGCC": SteelSheet(width=968, height=2200, thickness=6.0, material="SGCC")})
+    at = click(at, "最適化を開始")
+    assert errors(at) == []
+    assert sheets_used(at) == [3, 3]
+
+
+def test_added_panels_get_their_pi_code_expansion():
+    """Panels registered from the grid are optimized on their expanded dimensions."""
+    grid = [{"id": "lux", "width": 1192, "height": 571, "quantity": 2, "material": "KW90",
+             "thickness": 0.5, "priority": 5, "rotation": True, "pi_code": "77131000"},
+            {"id": "plain", "width": 500, "height": 400, "quantity": 1, "material": "KW90",
+             "thickness": 0.5, "priority": 5, "rotation": True, "pi_code": ""}]
+    at = click(run(PANEL_INPUT, panel_grid=grid), "全パネルを追加")
+    assert errors(at) == []
+    sizes = {p.id: (p.cutting_width, p.cutting_height) for p in at.session_state.panels}
+    assert sizes == {"lux": (1268.0, 612.0), "plain": (500, 400)}

@@ -266,13 +266,19 @@ def run_demo():
             st.info("必要なモジュールが利用できるか確認してください。")
 
 def main():
-    """Entrypoint: route between the home page and the page files under pages/"""
+    """
+    Entrypoint: route between the home page and the page files under views/
+
+    The directory is deliberately not called pages/: Streamlit auto-discovers a
+    pages/ directory, and a page URL opened directly on a freshly started server
+    would then show the file names instead of the titles below.
+    """
     pages = [
         st.Page(home, title="ホーム", icon="🏠", default=True),
-        st.Page("pages/01_🔧_Panel_Input.py", title="パネル入力", icon="🔧"),
-        st.Page("pages/02_🎯_Optimization.py", title="最適化", icon="🎯"),
-        st.Page("pages/03_📊_Results.py", title="結果", icon="📊"),
-        st.Page("pages/03_📋_PI_Code_Manager.py", title="PIコード管理", icon="📋"),
+        st.Page("views/01_🔧_Panel_Input.py", title="パネル入力", icon="🔧"),
+        st.Page("views/02_🎯_Optimization.py", title="最適化", icon="🎯"),
+        st.Page("views/03_📊_Results.py", title="結果", icon="📊"),
+        st.Page("views/03_📋_PI_Code_Manager.py", title="PIコード管理", icon="📋"),
     ]
     st.navigation(pages).run()
 

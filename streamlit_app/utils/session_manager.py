@@ -18,6 +18,7 @@ sys.path.insert(0, str(project_root))
 
 from models.core_models import Panel, SteelSheet, OptimizationConstraints
 from models.batch_models import BatchOptimizationResult
+from models.database_models import MaterialDatabase
 
 def initialize_session_state():
     """
@@ -71,6 +72,26 @@ def initialize_session_state():
     if 'uploaded_data' not in st.session_state:
         st.session_state.uploaded_data = None
 
+@st.cache_resource
+def get_material_database() -> MaterialDatabase:
+    """Shared material / PI code database"""
+    return MaterialDatabase()
+
+def apply_pi_expansion(panel: Panel) -> None:
+    """
+    Set the panel's expanded (cutting) dimensions from its PI code
+    PIコードからパネルの展開寸法（切断寸法）を設定
+    """
+    if not panel.pi_code or panel.expanded_width is not None:
+        return
+
+    pi_code_data = get_material_database().get_pi_code(panel.pi_code)
+    if pi_code_data is None:
+        st.warning(f"PIコード {panel.pi_code} が見つかりません。{panel.id} は完成寸法のまま登録します")
+        return
+
+    panel.expanded_width, panel.expanded_height = pi_code_data.expand_dimensions(panel.width, panel.height)
+
 def add_panel(panel: Panel) -> bool:
     """
     Add a panel to the session state
@@ -79,7 +100,10 @@ def add_panel(panel: Panel) -> bool:
     try:
         # Validate panel before adding
         panel.validate_size()
-        
+
+        # Optimization works on the expanded dimensions
+        apply_pi_expansion(panel)
+
         # Check for duplicate IDs
         existing_ids = [p.id for p in st.session_state.panels]
         if panel.id in existing_ids:

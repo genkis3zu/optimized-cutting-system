@@ -224,7 +224,7 @@ def render_pi_code_list(db: MaterialDatabase):
 
     try:
         # Add pagination
-        page_size = st.selectbox("表示件数", [20, 50, 100, 200], value=50)
+        page_size = st.selectbox("表示件数", [20, 50, 100, 200], index=1)
 
         all_pi_codes = db.get_all_pi_codes()
 

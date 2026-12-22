@@ -42,13 +42,13 @@ class Panel:
         パネルサイズ制約の検証
         """
         if not (50 <= self.width <= 1500):
-            raise ValueError(f"Panel width {self.width}mm must be between 50-1500mm")
+            raise ValueError(f"パネル幅 {self.width}mm は 50〜1500mm の範囲で指定してください")
         if not (50 <= self.height <= 3100):
-            raise ValueError(f"Panel height {self.height}mm must be between 50-3100mm")
+            raise ValueError(f"パネル高さ {self.height}mm は 50〜3100mm の範囲で指定してください")
         if self.quantity <= 0:
-            raise ValueError(f"Panel quantity must be positive, got {self.quantity}")
+            raise ValueError(f"数量は1以上で指定してください（指定値: {self.quantity}）")
         if self.thickness <= 0:
-            raise ValueError(f"Panel thickness must be positive, got {self.thickness}")
+            raise ValueError(f"板厚は正の値で指定してください（指定値: {self.thickness}）")
         return True
 
     @property

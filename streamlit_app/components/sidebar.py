@@ -102,7 +102,7 @@ def render_optimization_settings():
         max_value=0.9,
         value=constraints.min_efficiency_threshold,
         step=0.05,
-        format="%.0f%%",
+        format="%.2f",
         help="高効率と判定する最低効率です"
     )
     

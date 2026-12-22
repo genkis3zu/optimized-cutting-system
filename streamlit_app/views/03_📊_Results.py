@@ -89,7 +89,7 @@ def main():
     if not st.session_state.optimization_results:
         st.warning("⚠️ 最適化結果がありません。先に最適化を実行してください。")
         if st.button("➡️ 最適化へ"):
-            st.switch_page("pages/02_🎯_Optimization.py")
+            st.switch_page("views/02_🎯_Optimization.py")
         return
     
     result = st.session_state.optimization_results
@@ -305,22 +305,17 @@ def create_cutting_plan_visualization(placement: PlacementResult):
     
     # Update layout
     fig.update_layout(
-        title=f"シート {placement.sheet_id} - {placement.sheet.material} ({placement.sheet.width}×{placement.sheet.height}mm)",
+        title=(
+            f"シート {placement.sheet_id} - {placement.sheet.material} "
+            f"({placement.sheet.width}×{placement.sheet.height}mm)"
+            f"<br><sup>効率: {placement.efficiency:.1%} | アルゴリズム: {placement.algorithm}</sup>"
+        ),
         xaxis_title="幅 (mm)",
         yaxis_title="高さ (mm)",
         xaxis=dict(range=[0, placement.sheet.width], constrain="domain"),
         yaxis=dict(range=[0, placement.sheet.height], scaleanchor="x", scaleratio=1),
         showlegend=False,
-        height=600,
-        annotations=[
-            dict(
-                x=placement.sheet.width/2,
-                y=-100,
-                text=f"効率: {placement.efficiency:.1%} | アルゴリズム: {placement.algorithm}",
-                showarrow=False,
-                font=dict(size=12)
-            )
-        ]
+        height=600
     )
     
     return fig

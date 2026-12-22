@@ -97,7 +97,7 @@ def main():
     if not st.session_state.panels:
         st.warning("⚠️ パネルがありません。先に「パネル入力」ページでパネルを追加してください。")
         if st.button("➡️ パネル入力へ"):
-            st.switch_page("pages/01_🔧_Panel_Input.py")
+            st.switch_page("views/01_🔧_Panel_Input.py")
         return
     
     # Main content tabs
@@ -331,7 +331,8 @@ def execute_optimization_with_monitoring():
     results_placeholder = st.empty()
     
     try:
-        processor = IndividualMaterialProcessor()
+        constraints = get_optimization_constraints()
+        processor = IndividualMaterialProcessor(sheet_templates=st.session_state.sheet_templates)
         
         # Update status
         status_placeholder.info("🔄 最適化を開始しています...")
@@ -340,7 +341,7 @@ def execute_optimization_with_monitoring():
         # Execute optimization
         with st.spinner("材質ごとに処理中..."):
             start_time = time.time()
-            result = processor.process_all_materials(st.session_state.panels)
+            result = processor.process_all_materials(st.session_state.panels, kerf_width=constraints.kerf_width)
             processing_time = time.time() - start_time
         
         # Update progress
@@ -364,7 +365,7 @@ def execute_optimization_with_monitoring():
         time.sleep(2)
         st.success("🎯 最適化が完了しました。「結果」ページへ移動します...")
         time.sleep(1)
-        st.switch_page("pages/03_📊_Results.py")
+        st.switch_page("views/03_📊_Results.py")
         
     except Exception as e:
         progress_bar.progress(0.0)
