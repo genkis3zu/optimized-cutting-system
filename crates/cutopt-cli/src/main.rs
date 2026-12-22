@@ -4,9 +4,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use cutopt_core::{
-    optimize, parse_panels, report, Catalog, Inventory, MaterialMap, PiTable, Settings,
-};
+use cutopt_core::{plan, report, Catalog, Inventory, MaterialMap, PiTable, Settings};
 
 /// 鋼板切断最適化 (ギロチンカット)
 #[derive(Parser, Debug)]
@@ -61,7 +59,8 @@ struct Args {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("{} を読めません: {e}", path.display()))
+    let bytes = fs::read(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+    Ok(cutopt_core::text::decode(&bytes))
 }
 
 fn write(path: &Path, content: &str) -> Result<(), String> {
@@ -130,14 +129,10 @@ fn run(args: Args) -> Result<bool, String> {
         catalog.materials = MaterialMap::from_json(&read(&path)?)?;
     }
 
-    let parsed = parse_panels(&read(&args.input)?)?;
+    let input = read(&args.input)?;
     let started = Instant::now();
-    let mut solution = optimize(&parsed.panels, &catalog, &settings);
+    let solution = plan(&input, &catalog, &settings)?;
     let elapsed = started.elapsed();
-    // Skipped input rows come first: they are the ones to fix in the source file.
-    let mut warnings = parsed.warnings;
-    warnings.append(&mut solution.warnings);
-    solution.warnings = warnings;
 
     print!("{}", report::text_summary(&solution));
     println!(

@@ -1,0 +1,26 @@
+[package]
+name = "cutopt-desktop"
+description = "Desktop app for cutopt-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cutopt-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cutopt-core = { path = "../cutopt-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[features]
+# Serves the bundled ui/ folder from inside the executable. On by default so
+# that `cargo build -p cutopt-desktop --release` gives a runnable app.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

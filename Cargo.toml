@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/cutopt-core", "crates/cutopt-cli"]
+members = ["crates/cutopt-core", "crates/cutopt-cli", "crates/cutopt-desktop"]
+# The desktop app needs system WebView libraries, so plain `cargo build` and
+# `cargo test` leave it out. Use `-p cutopt-desktop` or `--workspace` for it.
+default-members = ["crates/cutopt-core", "crates/cutopt-cli"]
 
 [workspace.package]
 version = "0.1.0"

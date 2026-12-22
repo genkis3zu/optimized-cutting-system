@@ -1,5 +1,24 @@
 //! Small text helpers for Japanese shop data.
 
+/// Decode a text file as exported on a Japanese Windows PC: UTF-8 or UTF-16
+/// when a byte order mark says so, plain UTF-8 when the bytes are valid UTF-8,
+/// and Shift_JIS (CP932) otherwise.
+pub fn decode(bytes: &[u8]) -> String {
+    if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
+        return encoding
+            .decode_without_bom_handling(&bytes[bom_len..])
+            .0
+            .into_owned();
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling(bytes)
+            .0
+            .into_owned(),
+    }
+}
+
 /// Convert full-width ASCII (`Ｗ`, `１`, `／`, …) and the ideographic space to
 /// their half-width forms and trim the result. Kana are left untouched.
 pub fn normalize(s: &str) -> String {
@@ -52,6 +71,21 @@ mod tests {
         assert_eq!(normalize("　Ｗ寸法１２ "), "W寸法12");
         assert_eq!(header_key("ＰＩコード"), "piコード");
         assert_eq!(header_key("PI_Code"), "picode");
+    }
+
+    #[test]
+    fn decode_detects_the_encoding() {
+        let text = "製造番号\tW\tH\n562210\t892\t576\n";
+        assert_eq!(decode(text.as_bytes()), text);
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend_from_slice(text.as_bytes());
+        assert_eq!(decode(&with_bom), text);
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode(text);
+        assert!(std::str::from_utf8(&sjis).is_err());
+        assert_eq!(decode(&sjis), text);
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(text.encode_utf16().flat_map(|u| u.to_le_bytes()));
+        assert_eq!(decode(&utf16), text);
     }
 
     #[test]

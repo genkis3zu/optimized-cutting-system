@@ -4,7 +4,29 @@
 
 ## Rust版 (cutopt)
 
-パネル一覧を読み、材質ごとに在庫の鋼板サイズを選んでギロチンカットで配置し、HTMLレポート・JSON・TSVを出力するCLIです。
+パネル一覧を読み、材質ごとに在庫の鋼板サイズを選んでギロチンカットで配置します。デスクトップアプリとCLIがあり、計算部分は共通です。
+
+| クレート | 役割 |
+|---|---|
+| `crates/cutopt-core` | パーサ、PI展開、ギロチン配置、母材選択、レポート生成。ファイルI/Oなし |
+| `crates/cutopt-desktop` | デスクトップアプリ (Tauri)。画面は `ui/` のHTML/CSS/JSで、ビルド時に実行ファイルへ埋め込みます |
+| `crates/cutopt-cli` | `cutopt` コマンド |
+
+### デスクトップアプリ
+
+```bash
+cargo build -p cutopt-desktop --release
+```
+
+`target/release/cutopt-desktop` (Windowsでは `cutopt-desktop.exe`) がそのまま起動できます。Windowsでは WebView2 ランタイム (Windows 11 は標準搭載)、Linuxでは `libwebkit2gtk-4.1` が必要です。GitHub Actions の `build` ワークフローが Windows 用の exe を成果物 `cutopt-windows` として出力します。
+
+- 入力: ファイルを開く / ウィンドウへドロップ / テキスト貼り付け (Excelからのコピーも可)。UTF-8、UTF-16、Shift_JIS を自動判別します
+- 切断代・端部余白・回転可否・在庫にない材質の扱いを左側で変更でき、結果表示中は変更のたびに再計算します
+- 結果: 歩留まりと鋼板ごとの配置図。図をクリックすると拡大して切断手順を表示します
+- 出力: HTMLレポート、パネル別TSV、JSON、印刷
+- マスタ (PIコード・材料在庫・材質マッピング) は実行ファイルに内蔵しています。フォルダを指定すると、その中の `pi_codes.json` / `material_inventory.json` / `material_mapping.json` を優先して使います
+
+### CLI
 
 ```bash
 cargo build --release
@@ -18,21 +40,26 @@ cargo build --release
   --html out/report.html --json out/result.json --tsv out/result.tsv
 ```
 
-- 入力: 製造データのTSV (製造番号 / PI / W / H / 数量 / 色 / 板厚 …)、見出しあり・なしのCSV、JSON
-- PIコードで完成寸法を展開寸法に変換し、材質名は `material_mapping.json` で在庫の表記に読み替えます
-- 在庫にある鋼板サイズごとに1枚分を詰め、歩留まりが最も高いサイズを採用する、を繰り返します
-- 在庫のない材質は標準鋼板 1500×3100 で計算します (`--default-sheet none` で未配置扱い)
-- 主なオプション: `--kerf 3` (切断代mm)、`--margin 0` (端部余白mm)、`--no-rotation`
+- 主なオプション: `--kerf 3` (切断代mm)、`--margin 0` (端部余白mm)、`--no-rotation`、`--default-sheet none`
 - 未配置が残ると終了コード 2 を返します
 
-| クレート | 役割 |
-|---|---|
-| `crates/cutopt-core` | パーサ、PI展開、ギロチン配置、母材選択、レポート生成。ファイルI/Oなし |
-| `crates/cutopt-cli` | `cutopt` コマンド |
+### 計算の流れ
+
+- PIコードで完成寸法を展開寸法に変換し、材質名は `material_mapping.json` で在庫の表記に読み替えます
+- 材質×板厚ごとに、在庫にある鋼板サイズへ1枚分を詰め、歩留まりが最も高いサイズを採用する、を繰り返します
+- 在庫のない材質は標準鋼板 1500×3100 で計算します (オフにすると未配置扱い)
+
+### テスト
+
+```bash
+cargo test
+```
 
 ```bash
 cargo test --workspace
 ```
+
+1つ目はコアとCLIだけ、2つ目はデスクトップアプリも含みます (WebViewの開発ライブラリが必要)。画面の動作確認は `crates/cutopt-desktop/e2e/run.sh` で、ビルド済みのアプリを仮想ディスプレイ上で起動して WebDriver で操作します (Linuxのみ)。
 
 ---
 

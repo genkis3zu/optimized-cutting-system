@@ -11,27 +11,37 @@ Steel Cutting Optimization System: optimizes steel panel cutting with guillotine
 ## Rust Workspace
 
 ```bash
-# Build
+# Core + CLI (the workspace default members)
 cargo build --release
+cargo test
 
-# Test, lint, format
+# Everything, including the desktop app (needs libwebkit2gtk-4.1-dev, libgtk-3-dev on Linux)
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --all
 
-# Run on the sample order with the real master data
+# Desktop app: the binary runs as is, the ui/ folder is embedded at build time
+cargo build -p cutopt-desktop --release
+
+# CLI on the sample order with the real master data
 ./target/release/cutopt sample_data/input.txt --pi data/pi_codes.json \
   --inventory config/material_inventory.json --mapping config/material_mapping.json \
   --html out/report.html
 ```
 
-- `crates/cutopt-core`: library with no file or network I/O (text in, data out), so it can also be built for WebAssembly or used from a server
+- `crates/cutopt-core`: library with no file or network I/O (text in, data out)
   - `parse.rs`: panel lists from shop TSV (Japanese headers), CSV, JSON
   - `catalog.rs`: PI codes (blank expansion), material aliases, stock inventory, read from the existing JSON files in `data/` and `config/`
   - `guillotine.rs`: single-sheet guillotine packer and `check_layout`, the validity check the tests rely on
   - `optimize.rs`: material blocks and stock size selection
-  - `report.rs`: console summary, per-panel TSV, HTML report with SVG sheet drawings
+  - `report.rs`: console summary, per-panel TSV, HTML report with SVG sheet drawings. `report_body` is the fragment the desktop app shows; its CSS is scoped to `.report`
+  - `text.rs`: full-width folding and `decode` (UTF-8 / UTF-16 / Shift_JIS)
 - `crates/cutopt-cli`: the `cutopt` binary
+- `crates/cutopt-desktop`: Tauri 2 desktop app
+  - `src/app.rs`, `src/master.rs`: command logic without Tauri types, unit tested
+  - `src/main.rs`: thin `#[tauri::command]` wrappers and the OS file dialogs
+  - `ui/`: plain HTML/CSS/JS, no bundler or npm step. App classes are prefixed `app-`; text from the backend goes in with `textContent`, only the report fragment (escaped in Rust) is set as HTML
+  - `e2e/`: `run.sh` drives the release build through `tauri-driver` on Xvfb. Rebuild the app first: the UI is embedded at compile time, and cargo does not always notice changes under `ui/` (touch `src/main.rs`)
 
 Material blocks are (material, thickness); sheets never mix blocks. Every layout must pass `check_layout`. User-facing text is Japanese.
 

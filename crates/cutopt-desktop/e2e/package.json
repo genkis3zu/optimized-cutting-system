@@ -1,0 +1,11 @@
+{
+  "name": "cutopt-desktop-e2e",
+  "private": true,
+  "description": "Drives the built desktop app through WebDriver",
+  "scripts": {
+    "test": "./run.sh"
+  },
+  "dependencies": {
+    "selenium-webdriver": "^4.27.0"
+  }
+}

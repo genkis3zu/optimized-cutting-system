@@ -26,3 +26,14 @@ pub use model::{
 };
 pub use optimize::{optimize, Catalog};
 pub use parse::{parse_panels, ParseOutput};
+
+/// Parse a panel list and optimize it. Messages about skipped input rows are
+/// put in front of the optimizer's warnings.
+pub fn plan(text: &str, catalog: &Catalog, settings: &Settings) -> Result<Solution, String> {
+    let parsed = parse_panels(text)?;
+    let mut solution = optimize(&parsed.panels, catalog, settings);
+    let mut warnings = parsed.warnings;
+    warnings.append(&mut solution.warnings);
+    solution.warnings = warnings;
+    Ok(solution)
+}

@@ -225,54 +225,71 @@ pub fn sheet_svg(solution: &Solution, sheet: &SheetLayout) -> String {
     svg
 }
 
-const STYLE: &str = r#"
+/// Colours shared by the report and any page that embeds it.
+pub const PALETTE_STYLE: &str = r#"
 :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#e3e6ec; --accent:#1f6feb; --warn-bg:#fff6e0; --warn-ink:#7a5200; --sheet:#e9ecf1; --sheet-line:#8b95a5; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#12161c; --card:#1b212a; --ink:#e7ebf1; --muted:#9aa5b5; --line:#2c3440; --accent:#6ea8ff; --warn-bg:#3a2f12; --warn-ink:#ffd98a; --sheet:#262d38; --sheet-line:#5c6778; }
 }
-* { box-sizing: border-box; }
-body { margin:0; padding:24px; background:var(--bg); color:var(--ink); font:14px/1.6 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif; }
-h1 { font-size:22px; margin:0 0 4px; }
-h2 { font-size:17px; margin:32px 0 10px; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:baseline; }
-h2 small, .sub { color:var(--muted); font-weight:400; font-size:13px; }
-.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin:18px 0; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
-.card b { display:block; font-size:24px; line-height:1.3; font-variant-numeric:tabular-nums; }
-.card span { color:var(--muted); font-size:12px; }
-.warn { background:var(--warn-bg); color:var(--warn-ink); border-radius:10px; padding:10px 16px; margin:12px 0; }
-.warn ul { margin:4px 0; padding-left:20px; }
-.sheets { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:14px; }
-.sheetcard { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
-.sheetcard header { display:flex; justify-content:space-between; gap:8px; align-items:baseline; margin-bottom:8px; }
-.sheetcard header strong { font-size:13px; }
-.count { background:var(--accent); color:#fff; border-radius:999px; padding:0 9px; font-size:12px; font-weight:700; white-space:nowrap; }
-.sheetcard svg { display:block; margin:0 auto 8px; max-width:100%; height:auto; }
-.sheet { fill:var(--sheet); stroke:var(--sheet-line); stroke-width:6; }
-.piece { stroke:#1c2430; stroke-width:4; }
-svg text { text-anchor:middle; fill:#1c2430; font-family:inherit; pointer-events:none; }
-.meta { color:var(--muted); font-size:12px; }
-details { margin-top:8px; font-size:12px; }
-summary { cursor:pointer; color:var(--accent); }
-ol { margin:6px 0 0; padding-left:22px; }
-.tablewrap { overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:10px; }
-table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
-th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
-th { color:var(--muted); font-weight:600; font-size:12px; }
-td.n, th.n { text-align:right; }
-tr:last-child td { border-bottom:0; }
-.bad { color:#d1242f; font-weight:600; }
-@media print { body { padding:0; background:#fff; } .sheetcard, .card { break-inside:avoid; } details { display:none; } }
+"#;
+
+/// Styles for the markup produced by [`report_body`]. Every rule is scoped to
+/// `.report`, so the body can be embedded in another page.
+pub const REPORT_STYLE: &str = r#"
+.report { color:var(--ink); font:14px/1.6 "Hiragino Sans","Noto Sans JP","Yu Gothic UI","Meiryo",system-ui,sans-serif; }
+.report * { box-sizing:border-box; }
+.report h1 { font-size:22px; margin:0 0 4px; }
+.report h2 { font-size:17px; margin:32px 0 10px; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:baseline; }
+.report h2 small, .report .sub { color:var(--muted); font-weight:400; font-size:13px; }
+.report .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin:18px 0; }
+.report .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+.report .card b { display:block; font-size:24px; line-height:1.3; font-variant-numeric:tabular-nums; }
+.report .card span { color:var(--muted); font-size:12px; }
+.report .warn { background:var(--warn-bg); color:var(--warn-ink); border-radius:10px; padding:10px 16px; margin:12px 0; }
+.report .warn ul { margin:4px 0; padding-left:20px; }
+.report .sheets { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:14px; align-items:start; }
+.report .sheetcard { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+.report .sheetcard header { display:flex; justify-content:space-between; gap:8px; align-items:baseline; margin-bottom:8px; }
+.report .sheetcard header strong { font-size:13px; }
+.report .count { background:var(--accent); color:#fff; border-radius:999px; padding:0 9px; font-size:12px; font-weight:700; white-space:nowrap; }
+.report .sheetcard svg { display:block; margin:0 auto 8px; max-width:100%; height:auto; }
+.report .sheet { fill:var(--sheet); stroke:var(--sheet-line); stroke-width:6; }
+.report .piece { stroke:#1c2430; stroke-width:4; }
+.report svg text { text-anchor:middle; fill:#1c2430; font-family:inherit; pointer-events:none; }
+.report .meta { color:var(--muted); font-size:12px; }
+.report details { margin-top:8px; font-size:12px; }
+.report summary { cursor:pointer; color:var(--accent); }
+.report ol { margin:6px 0 0; padding-left:22px; }
+.report .tablewrap { overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:10px; }
+.report table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
+.report th, .report td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+.report th { color:var(--muted); font-weight:600; font-size:12px; }
+.report td.n, .report th.n { text-align:right; }
+.report tr:last-child td { border-bottom:0; }
+.report .bad { color:#d1242f; font-weight:600; }
+@media print { .report .sheetcard, .report .card { break-inside:avoid; } .report h2 { break-after:avoid; } .report details { display:none; } }
+"#;
+
+const PAGE_STYLE: &str = r#"
+body { margin:0; padding:24px; background:var(--bg); }
+@media print { body { padding:0; background:#fff; } }
 "#;
 
 /// Self-contained HTML report.
 pub fn html_report(solution: &Solution, title: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{}</title><style>{PALETTE_STYLE}{PAGE_STYLE}{REPORT_STYLE}</style></head><body>{}</body></html>"#,
+        esc(title),
+        report_body(solution, title)
+    )
+}
+
+/// The report as an HTML fragment: one `<div class="report">` to style with
+/// [`PALETTE_STYLE`] and [`REPORT_STYLE`].
+pub fn report_body(solution: &Solution, title: &str) -> String {
     let mut h = String::new();
     let s = &solution.settings;
-    let _ = write!(
-        h,
-        r#"<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{}</title><style>{STYLE}</style></head><body>"#,
-        esc(title)
-    );
+    h.push_str(r#"<div class="report">"#);
     let _ = write!(
         h,
         r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {}</div>"#,
@@ -395,6 +412,6 @@ pub fn html_report(solution: &Solution, title: &str) -> String {
             );
         }
     }
-    h.push_str("</tbody></table></div></body></html>");
+    h.push_str("</tbody></table></div></div>");
     h
 }

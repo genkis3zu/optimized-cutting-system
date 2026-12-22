@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鋼板切断最適化 cutopt</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="app-loading">
+  <header class="app-bar">
+    <div class="app-title">鋼板切断最適化 <span>cutopt</span></div>
+    <div class="app-actions">
+      <button type="button" id="btn-open">ファイルを開く</button>
+      <button type="button" id="btn-sample">サンプルで試す</button>
+      <button type="button" id="btn-run" class="app-primary" disabled title="Ctrl + Enter">最適化を実行</button>
+    </div>
+  </header>
+
+  <div class="app-body">
+    <aside class="app-side">
+      <section>
+        <h3>切断条件</h3>
+        <label class="app-field">
+          <span>切断代 (mm)</span>
+          <input type="number" id="set-kerf" min="0" step="0.5" inputmode="decimal">
+        </label>
+        <label class="app-field">
+          <span>端部余白 (mm)</span>
+          <input type="number" id="set-margin" min="0" step="1" inputmode="decimal">
+        </label>
+        <label class="app-check">
+          <input type="checkbox" id="set-rotation">
+          <span>パネルの90°回転を許可</span>
+        </label>
+      </section>
+
+      <section>
+        <h3>在庫にない材質</h3>
+        <label class="app-check">
+          <input type="checkbox" id="set-default-on">
+          <span>標準鋼板で計算する</span>
+        </label>
+        <div class="app-size">
+          <label class="app-field">
+            <span>幅 (mm)</span>
+            <input type="number" id="set-default-w" min="1" step="1" inputmode="decimal">
+          </label>
+          <label class="app-field">
+            <span>高さ (mm)</span>
+            <input type="number" id="set-default-h" min="1" step="1" inputmode="decimal">
+          </label>
+        </div>
+        <p class="app-hint">オフにすると、在庫にない材質のパネルは未配置になります。</p>
+      </section>
+
+      <section>
+        <h3>マスタ</h3>
+        <dl class="app-master">
+          <dt>PIコード</dt><dd id="master-pi">–</dd>
+          <dt>鋼板サイズ</dt><dd id="master-stock">–</dd>
+          <dt>参照元</dt><dd id="master-source">–</dd>
+        </dl>
+        <ul id="master-problems" class="app-problems" hidden></ul>
+        <div class="app-row">
+          <button type="button" id="btn-master">フォルダから読み込む</button>
+          <button type="button" id="btn-master-reset" hidden>内蔵に戻す</button>
+        </div>
+        <p class="app-hint">フォルダ内の pi_codes.json / material_inventory.json / material_mapping.json を使います。無いファイルは内蔵データで補います。</p>
+      </section>
+    </aside>
+
+    <main class="app-main">
+      <nav class="app-tabs">
+        <button type="button" class="app-tab" data-tab="input" aria-selected="true">入力<span id="tab-input-count"></span></button>
+        <button type="button" class="app-tab" data-tab="result" aria-selected="false" disabled>結果<span id="tab-result-count"></span></button>
+        <div class="app-tab-actions" id="result-actions" hidden>
+          <span id="result-stale" class="app-stale" hidden>計算中…</span>
+          <button type="button" data-export="html">HTMLを保存</button>
+          <button type="button" data-export="tsv">TSVを保存</button>
+          <button type="button" data-export="json">JSONを保存</button>
+          <button type="button" id="btn-print">印刷</button>
+        </div>
+      </nav>
+
+      <section class="app-pane" id="pane-input">
+        <div id="drop" class="app-drop">
+          <strong>パネル一覧のファイルをここにドロップ</strong>
+          <span>製造データのTSV、CSV、JSONに対応しています (UTF-8 / Shift_JIS)。上の「ファイルを開く」でも選べます。</span>
+        </div>
+
+        <details class="app-paste" id="paste-box">
+          <summary>テキストを貼り付けて入力する</summary>
+          <p class="app-hint">Excelの表をそのまま貼り付けられます。見出しなしの場合は <code>ID, 幅, 高さ, 数量, 材質, 板厚, PIコード</code> の順です。</p>
+          <textarea id="paste" rows="7" spellcheck="false" placeholder="A-1, 968, 712, 12, SGCC, 6.0"></textarea>
+          <div class="app-row">
+            <button type="button" id="btn-paste">この内容を読み込む</button>
+          </div>
+        </details>
+
+        <div id="input-loaded" hidden>
+          <div class="app-input-head">
+            <h2 id="input-name"></h2>
+            <span id="input-summary" class="app-muted"></span>
+          </div>
+          <div id="input-warnings" class="app-warn" hidden></div>
+          <div class="app-tablewrap">
+            <table class="app-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>品名</th><th>PIコード</th>
+                  <th class="n">幅</th><th class="n">高さ</th><th class="n">数量</th>
+                  <th>材質</th><th class="n">板厚</th><th>回転</th>
+                </tr>
+              </thead>
+              <tbody id="panel-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="app-pane" id="pane-result" hidden>
+        <div id="result"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="zoom" class="app-zoom">
+    <form method="dialog"><button type="submit" class="app-zoom-close" aria-label="閉じる">閉じる</button></form>
+    <div id="zoom-body" class="report"></div>
+  </dialog>
+
+  <div id="toast" class="app-toast" role="status" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
