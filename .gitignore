@@ -105,7 +105,6 @@ temp/
 tmp/
 temporary/
 debug_*.py
-test_*.py
 scratch_*.py
 
 # Data files (exclude sample data)
