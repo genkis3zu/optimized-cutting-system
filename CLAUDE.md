@@ -22,14 +22,14 @@ pip install -r requirements.txt
 
 ### Running the Application
 ```bash
-# Run Streamlit app
-streamlit run app.py
+# Run Streamlit app (from the repository root: data/materials.db is opened by relative path)
+streamlit run streamlit_app/app.py
 
 # Run with custom port
-streamlit run app.py --server.port 8080
+streamlit run streamlit_app/app.py --server.port 8080
 
 # Development mode with auto-reload
-streamlit run app.py --server.runOnSave true
+streamlit run streamlit_app/app.py --server.runOnSave true
 ```
 
 ### Testing
@@ -37,23 +37,23 @@ streamlit run app.py --server.runOnSave true
 # Run all tests
 python -m pytest tests/
 
-# Run specific test file
-python -m pytest tests/test_optimizer.py -v
+# Run specific test file (smoke test: every page renders, main buttons work)
+python -m pytest tests/test_streamlit_app_smoke.py -v
 
 # Run with coverage
-python -m pytest tests/ --cov=core --cov=cutting --cov-report=html
+python -m pytest tests/ --cov=core --cov=models --cov=processing --cov-report=html
 ```
 
 ### Code Quality
 ```bash
 # Run linting
-python -m pylint core/ cutting/ ui/
+python -m pylint core/ models/ processing/ streamlit_app/
 
 # Format code
-python -m black core/ cutting/ ui/ tests/
+python -m black core/ models/ processing/ streamlit_app/ tests/
 
 # Type checking
-python -m mypy core/ cutting/ ui/
+python -m mypy core/ models/ processing/
 ```
 
 ## Architecture Overview
@@ -77,27 +77,31 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
 
 ### Module Responsibilities
 
-- **core/**: Contains optimization algorithms and data models
-  - `optimizer.py`: Algorithm selection and orchestration
-  - `guillotine.py`: Guillotine-specific packing logic
-  - `models.py`: Panel, SteelSheet, PlacementResult dataclasses
-  - `text_parser.py`: Parses various text formats to Panel objects
+- **streamlit_app/**: The Streamlit application
+  - `app.py`: Entry point (home page)
+  - `pages/`: Panel Input, Optimization, Results, PI Code Manager
+  - `components/sidebar.py`: Sidebar (settings, sheet templates, quick actions)
+  - `utils/session_manager.py`: Session state helpers
 
-- **cutting/**: Work instruction generation
-  - `instruction.py`: Generates step-by-step cutting instructions
-  - `sequence.py`: Optimizes cutting order for efficiency
-  - `validator.py`: Validates size constraints and feasibility
+- **models/**: Dataclasses used by the app
+  - `core_models.py`: Panel, SteelSheet, PlacedPanel, PlacementResult
+  - `batch_models.py`: MaterialBatch, ProcessingResult, BatchOptimizationResult
+  - `database_models.py`: MaterialDatabase (SQLite: materials and PI codes)
 
-- **ui/**: Streamlit interface components
-  - `visualizer.py`: 2D visualization of cutting plans
-  - `work_instruction_ui.py`: Displays cutting instructions
-  - `components.py`: Reusable UI components
+- **processing/**: Workflow
+  - `dimension_processor.py`: PI code lookup and dimension expansion
+  - `phase1_individual.py`: Groups panels by material/thickness and optimizes each group
+  - `integrated_processor.py`: Input → expansion → optimization pipeline
 
-### Algorithm Implementation Priority
+- **core/**:
+  - `batch_optimizer.py`: Placement algorithms used by the app
+  - `models.py`, `text_parser.py`, `material_manager.py`, `pi_manager.py`, `database_manager.py`,
+    `persistence_adapter.py`, `result_formatter.py`: older data layer, not used by the app
 
-1. **First Fit Decreasing (FFD)**: Fast, baseline implementation
-2. **Best Fit Decreasing (BFD)**: Better efficiency, moderate speed
-3. **Bottom-Left-Fill (BLF)**: Optimized for guillotine constraints
+### Placement Algorithms
+
+- **Simple math**: single panel size per material → grid placement
+- **Shelf first-fit**: mixed sizes → rows of panels, sorted by area (guillotine-compatible)
 
 ### Data Flow
 

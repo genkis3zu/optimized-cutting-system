@@ -1,1 +1,0 @@
-# Optimization algorithm implementations
