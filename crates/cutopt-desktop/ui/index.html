@@ -25,6 +25,10 @@
           <select id="set-algorithm"></select>
         </label>
         <label class="app-field">
+          <span>鋼板サイズの選び方</span>
+          <select id="set-stock-choice" title="歩留まり優先: 端材が最も少ない鋼板を選ぶ（短い鋼板を多く使うことがあります）。枚数優先: 最も多く取れる鋼板を選ぶ（使用枚数と切断回数を抑えます）。"></select>
+        </label>
+        <label class="app-field">
           <span>切断代 (mm)</span>
           <input type="number" id="set-kerf" min="0" step="0.5" inputmode="decimal">
         </label>
@@ -77,13 +81,16 @@
       <nav class="app-tabs">
         <button type="button" class="app-tab" data-tab="input" aria-selected="true">入力<span id="tab-input-count"></span></button>
         <button type="button" class="app-tab" data-tab="materials" aria-selected="false">材料<span id="tab-materials-count"></span></button>
+        <button type="button" class="app-tab" data-tab="aliases" aria-selected="false">色と材質<span id="tab-aliases-count"></span></button>
         <button type="button" class="app-tab" data-tab="result" aria-selected="false" disabled>結果<span id="tab-result-count"></span></button>
         <div class="app-tab-actions" id="result-actions" hidden>
           <span id="result-stale" class="app-stale" hidden>計算中…</span>
-          <button type="button" data-export="html">HTMLを保存</button>
-          <button type="button" data-export="stocks">鋼板一覧TSV</button>
-          <button type="button" data-export="tsv">パネル別TSV</button>
-          <button type="button" data-export="json">JSONを保存</button>
+          <span class="app-muted">保存:</span>
+          <button type="button" data-export="html" title="HTMLレポートを保存">HTML</button>
+          <button type="button" data-export="stocks" title="使用鋼板一覧をTSVで保存">鋼板一覧TSV</button>
+          <button type="button" data-export="tsv" title="パネル別の板取りをTSVで保存">パネル別TSV</button>
+          <button type="button" data-export="offcuts" title="未使用の残材をTSVで保存">残材TSV</button>
+          <button type="button" data-export="json" title="結果をJSONで保存">JSON</button>
           <button type="button" id="btn-print">印刷</button>
         </div>
       </nav>
@@ -167,6 +174,31 @@
           </table>
         </div>
         <p class="app-hint">セルを直接編集できます。Excelでコピーした範囲は、貼り付けたいセルを選んで Ctrl+V でまとめて入ります。「使用」を外した鋼板は登録したまま、板取りには使いません。在庫数が空欄の行は枚数の上限なしです。変更は自動で保存されます (保存先はこのPC。マスタのフォルダを指定しているときはそのフォルダの <code>material_inventory.json</code>)。</p>
+      </section>
+
+      <section class="app-pane" id="pane-aliases" hidden>
+        <div class="app-toolbar">
+          <span id="alias-summary"></span>
+          <span class="app-spacer"></span>
+          <span id="alias-status" class="app-muted"></span>
+          <button type="button" id="alias-add">行を追加</button>
+          <button type="button" id="alias-reset" disabled>内蔵データに戻す</button>
+        </div>
+        <div id="alias-needs" class="app-needs" hidden></div>
+        <div class="app-tablewrap app-gridwrap">
+          <table class="app-table app-grid" id="alias-table">
+            <thead>
+              <tr>
+                <th>色・別名 (注文に書かれる名前)</th>
+                <th>材質 (材料表の材質)</th>
+                <th aria-label="削除"></th>
+              </tr>
+            </thead>
+            <tbody id="alias-rows"></tbody>
+          </table>
+        </div>
+        <datalist id="alias-materials"></datalist>
+        <p class="app-hint">注文の「色」と、板取りする材料の「材質」が違う名前のときに登録します (例: 色 KWN-20 のパネルは、材質 SECC の鋼板から取る)。全角・半角や大文字・小文字の違いは同じ名前として扱います。編集は自動で保存されます。</p>
       </section>
 
       <section class="app-pane" id="pane-result" hidden>

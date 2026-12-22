@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use app::{AlgorithmChoice, ExportKind, InputFile, InputPreview, RunOutput};
-use master::{MasterInfo, MasterPaths, StockRow};
+use master::{AliasRow, MasterInfo, MasterPaths, StockRow};
 
 /// The last result, kept for the save buttons.
 #[derive(Default)]
@@ -43,6 +43,11 @@ fn report_style() -> String {
 #[tauri::command]
 fn algorithms() -> Vec<AlgorithmChoice> {
     app::algorithm_choices()
+}
+
+#[tauri::command]
+fn stock_choices() -> Vec<AlgorithmChoice> {
+    app::stock_choices()
 }
 
 #[tauri::command]
@@ -104,6 +109,46 @@ fn reset_inventory(app: AppHandle, folder: Option<String>) -> Result<SavedInvent
     Ok(SavedInventory {
         info,
         rows: master::rows_of(&catalog.inventory, &catalog.materials),
+    })
+}
+
+/// The material name table (色と材質の対応) in use.
+#[tauri::command]
+fn alias_rows(app: AppHandle, folder: Option<String>) -> Vec<AliasRow> {
+    master::alias_rows(&paths(&app, &folder))
+}
+
+/// What is in use after the material name table changed.
+#[derive(Serialize)]
+struct SavedAliases {
+    info: MasterInfo,
+    rows: Vec<AliasRow>,
+}
+
+#[tauri::command]
+fn save_aliases(
+    app: AppHandle,
+    folder: Option<String>,
+    rows: Vec<AliasRow>,
+) -> Result<SavedAliases, String> {
+    let paths = paths(&app, &folder);
+    master::save_mapping(&paths, &rows)?;
+    let (catalog, info) = master::load(&paths);
+    Ok(SavedAliases {
+        info,
+        rows: master::rows_of_mapping(&catalog.materials),
+    })
+}
+
+/// Go back to the built-in material name table.
+#[tauri::command]
+fn reset_aliases(app: AppHandle, folder: Option<String>) -> Result<SavedAliases, String> {
+    let paths = paths(&app, &folder);
+    master::reset_mapping(&paths)?;
+    let (catalog, info) = master::load(&paths);
+    Ok(SavedAliases {
+        info,
+        rows: master::rows_of_mapping(&catalog.materials),
     })
 }
 
@@ -277,6 +322,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             report_style,
             algorithms,
+            stock_choices,
             master_info,
             pick_master_folder,
             inventory_rows,
@@ -284,6 +330,9 @@ fn main() {
             reset_inventory,
             import_inventory,
             export_inventory,
+            alias_rows,
+            save_aliases,
+            reset_aliases,
             pick_input,
             decode_file,
             sample_input,

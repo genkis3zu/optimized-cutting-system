@@ -61,11 +61,14 @@ impl PiTable {
     }
 }
 
-/// Maps the many spellings of a material (`KW-90`, `ＫＷ９０`) to the name used
-/// in the inventory (`KW90`).
+/// Maps what an order calls a material to the name used in the inventory:
+/// other spellings (`KW-90`, `ＫＷ９０` → `KW90`) and colours that are cut from
+/// a material with another name (`KWN-20` → `SECC`).
 #[derive(Debug, Clone, Default)]
 pub struct MaterialMap {
     aliases: HashMap<String, String>,
+    /// The pairs as written, sorted by alias, for editing and saving.
+    entries: Vec<(String, String)>,
 }
 
 impl MaterialMap {
@@ -74,14 +77,53 @@ impl MaterialMap {
     pub fn from_json(json: &str) -> Result<Self, String> {
         let raw: HashMap<String, String> = serde_json::from_str(json)
             .map_err(|e| format!("材質マッピングJSONを読めません: {e}"))?;
-        let aliases = raw
-            .into_iter()
-            .map(|(k, v)| (Self::key(&k), normalize(&v)))
-            .collect();
-        Ok(MaterialMap { aliases })
+        Ok(Self::from_entries(raw))
     }
 
-    fn key(s: &str) -> String {
+    /// Build from `(alias, canonical)` pairs. A later pair replaces an earlier
+    /// one with the same alias.
+    pub fn from_entries(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut by_key: HashMap<String, (String, String)> = HashMap::new();
+        for (alias, material) in pairs {
+            by_key.insert(
+                Self::key(&alias),
+                (alias.trim().to_string(), material.trim().to_string()),
+            );
+        }
+        let aliases = by_key
+            .iter()
+            .map(|(key, (_, material))| (key.clone(), normalize(material)))
+            .collect();
+        let mut entries: Vec<(String, String)> = by_key.into_values().collect();
+        entries.sort();
+        MaterialMap { aliases, entries }
+    }
+
+    /// The `(alias, canonical)` pairs, sorted by alias.
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The master file: a JSON object of `alias: canonical` pairs.
+    pub fn to_json(&self) -> String {
+        let object: serde_json::Map<String, serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|(alias, material)| (alias.clone(), material.clone().into()))
+            .collect();
+        serde_json::to_string_pretty(&object).expect("plain values always serialize")
+    }
+
+    /// The form two names are compared in: `kw-90` and `ＫＷ－９０` are one alias.
+    pub fn key(s: &str) -> String {
         normalize(s).to_uppercase()
     }
 
@@ -323,6 +365,29 @@ mod tests {
             Some((968.0, 612.0))
         );
         assert_eq!(table.expand("00000000", 892.0, 571.0), None);
+    }
+
+    #[test]
+    fn material_map_round_trips_through_json() {
+        let map = MaterialMap::from_json(r#"{"KW-90":"KW90","KWN-20":"SECC"}"#).unwrap();
+        assert_eq!(
+            map.entries(),
+            [
+                ("KW-90".to_string(), "KW90".to_string()),
+                ("KWN-20".to_string(), "SECC".to_string())
+            ]
+        );
+        let again = MaterialMap::from_json(&map.to_json()).unwrap();
+        assert_eq!(again.entries(), map.entries());
+        assert_eq!(again.canonical("ｋｗｎ－２０"), "SECC");
+
+        // A later pair replaces an earlier one with the same name.
+        let map = MaterialMap::from_entries([
+            ("NT-43".to_string(), "SECC".to_string()),
+            ("nt-43".to_string(), "KW90".to_string()),
+        ]);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.canonical("NT-43"), "KW90");
     }
 
     #[test]
