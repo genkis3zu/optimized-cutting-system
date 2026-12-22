@@ -19,6 +19,7 @@ from models.core_models import Panel, SteelSheet
 from models.batch_models import BatchOptimizationResult
 from processing.dimension_processor import DimensionProcessor, DimensionInput
 from processing.phase1_individual import IndividualMaterialProcessor
+from core.batch_optimizer import ALGORITHM_AUTO, SHEET_SELECTION_YIELD
 
 
 @dataclass
@@ -50,11 +51,16 @@ class IntegratedProcessor:
         self,
         db_path: Optional[str] = None,
         kerf_width: float = 0.0,
-        sheet_templates: Optional[Dict[str, SteelSheet]] = None
+        sheet_templates: Optional[Dict[str, SteelSheet]] = None,
+        stock_sheets: Optional[List[SteelSheet]] = None,
+        algorithm: str = ALGORITHM_AUTO,
+        sheet_selection: str = SHEET_SELECTION_YIELD
     ):
         self.db = MaterialDatabase(db_path)
         self.dimension_processor = DimensionProcessor(self.db)
-        self.individual_processor = IndividualMaterialProcessor(sheet_templates)
+        self.individual_processor = IndividualMaterialProcessor(
+            sheet_templates, stock_sheets, algorithm, sheet_selection
+        )
         self.logger = logging.getLogger(__name__)
         self.kerf_width = kerf_width
 

@@ -35,6 +35,8 @@ class MaterialBatch:
     thickness: float
     panels: List[Panel] = field(default_factory=list)
     sheet_template: SteelSheet = field(default_factory=lambda: SteelSheet())
+    # Registered stock sheets this batch may be cut from. When empty, sheet_template is used.
+    sheet_candidates: List[SteelSheet] = field(default_factory=list)
     optimization_type: OptimizationType = OptimizationType.SIMPLE_MATH
     status: BatchStatus = BatchStatus.PENDING
     created_at: datetime = field(default_factory=datetime.now)
@@ -48,6 +50,11 @@ class MaterialBatch:
                     raise ValueError(f"Panel material {panel.material} doesn't match batch material {self.material_type}")
                 if panel.thickness != self.thickness:
                     raise ValueError(f"Panel thickness {panel.thickness} doesn't match batch thickness {self.thickness}")
+
+    @property
+    def candidate_sheets(self) -> List[SteelSheet]:
+        """Sheets the optimizer may choose from"""
+        return self.sheet_candidates or [self.sheet_template]
 
     @property
     def total_panels(self) -> int:

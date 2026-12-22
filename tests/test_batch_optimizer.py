@@ -12,10 +12,14 @@ from collections import Counter
 
 import pytest
 
-from core.batch_optimizer import MaterialBatchOptimizer, SimpleMathCalculator
+from core.batch_optimizer import (
+    ALGORITHM_AUTO, ALGORITHM_GRID, ALGORITHM_SHELF, ALGORITHMS,
+    SHEET_SELECTION_FEWEST, SHEET_SELECTION_YIELD,
+    MaterialBatchOptimizer, SimpleMathCalculator,
+)
 from models.batch_models import MaterialBatch
 from models.core_models import OptimizationType, Panel, SteelSheet
-from processing.phase1_individual import IndividualMaterialProcessor
+from processing.phase1_individual import IndividualMaterialProcessor, matching_stock_sheets
 
 TOLERANCE = 1e-6
 
@@ -24,10 +28,12 @@ def panel(panel_id, width, height, quantity=1, material="SGCC", thickness=6.0, *
     return Panel(panel_id, width, height, quantity, material, thickness, **kwargs)
 
 
-def optimize(panels, kerf=0.0, sheet=None):
+def optimize(panels, kerf=0.0, sheet=None, algorithm=ALGORITHM_AUTO, candidates=None,
+             sheet_selection=SHEET_SELECTION_YIELD):
     first = panels[0]
-    batch = MaterialBatch(first.material, first.thickness, panels, sheet or SteelSheet())
-    return MaterialBatchOptimizer().optimize_batch(batch, kerf)
+    batch = MaterialBatch(first.material, first.thickness, panels, sheet or SteelSheet(),
+                          sheet_candidates=candidates or [])
+    return MaterialBatchOptimizer().optimize_batch(batch, kerf, algorithm, sheet_selection)
 
 
 def gap(a, b):
@@ -92,7 +98,7 @@ class TestSingleSize:
     def test_kerf_is_left_between_panels(self):
         panels = [panel("k", 750, 775, 8)]
         assert [len(s.panels) for s in optimize(panels, kerf=0.0).placement_results] == [8]
-        with_kerf = optimize(panels, kerf=3.0)
+        with_kerf = optimize(panels, kerf=3.0, algorithm=ALGORITHM_GRID)
         assert_valid(with_kerf, panels, kerf=3.0)
         assert [len(s.panels) for s in with_kerf.placement_results] == [3, 3, 2]
 
@@ -195,3 +201,131 @@ class TestMaterialGrouping:
     def test_same_size_batch_is_classified_as_simple_math(self):
         batch = MaterialBatch("SGCC", 6.0, [panel("a", 968, 712, 2), panel("b", 968, 712, 2)])
         assert batch.determine_optimization_type() == OptimizationType.SIMPLE_MATH
+
+
+def stock(width, height, code=""):
+    return SteelSheet(width=width, height=height, thickness=0.5, material="KW90",
+                      material_code=code, name=f"KW90 0.5X{width}X{height}")
+
+
+# Part of the registered KW90 0.5mm sheets in data/materials.db
+KW90_STOCK = [stock(w, h) for w, h in [
+    (868, 2062), (968, 612), (968, 2062), (968, 2456), (968, 2856), (968, 3030),
+    (1068, 2062), (1068, 2456), (1268, 2062), (1268, 2456),
+]]
+
+
+def kw90(panel_id, width, height, quantity):
+    return panel(panel_id, width, height, quantity, material="KW90", thickness=0.5)
+
+
+def used_sheets(result):
+    return Counter(s.sheet.name for s in result.placement_results)
+
+
+class TestAlgorithmChoice:
+    def test_unknown_algorithm_is_rejected(self):
+        with pytest.raises(ValueError):
+            optimize([panel("a", 500, 500)], algorithm="best")
+
+    @pytest.mark.parametrize("algorithm", ALGORITHMS)
+    def test_every_algorithm_keeps_the_invariants(self, algorithm):
+        panels = [panel("a", 900, 700, 5), panel("b", 600, 400, 7), panel("c", 300, 1200, 3)]
+        result = optimize(panels, kerf=3.0, algorithm=algorithm)
+        assert_valid(result, panels, kerf=3.0)
+        assert result.unplaced_panels == []
+
+    def test_grid_keeps_one_size_per_sheet(self):
+        panels = [panel("a", 900, 700, 5), panel("b", 600, 400, 7)]
+        result = optimize(panels, algorithm=ALGORITHM_GRID)
+        for sheet in result.placement_results:
+            assert len({(pp.panel.cutting_width, pp.panel.cutting_height) for pp in sheet.panels}) == 1
+
+    def test_shelf_mixes_sizes_on_a_sheet(self):
+        panels = [panel("a", 900, 700, 2), panel("b", 600, 400, 2)]
+        result = optimize(panels, algorithm=ALGORITHM_SHELF)
+        assert len(result.placement_results) == 1
+        assert result.algorithm_used == "ComplexAlgorithm_FirstFit"
+
+    def test_auto_is_never_worse_than_either_algorithm(self):
+        panels = [panel("a", 900, 700, 5), panel("b", 600, 400, 7), panel("c", 750, 775, 8)]
+
+        def score(result):
+            return (len(result.unplaced_panels), -round(result.efficiency, 6), len(result.placement_results))
+
+        auto = score(optimize(panels, kerf=3.0, algorithm=ALGORITHM_AUTO))
+        assert auto == min(score(optimize(panels, kerf=3.0, algorithm=a)) for a in (ALGORITHM_GRID, ALGORITHM_SHELF))
+
+    def test_auto_keeps_the_grid_when_results_are_equal(self):
+        assert optimize([panel("demo", 968, 712, 12)]).algorithm_used == "SimpleMath"
+
+
+class TestStockSheetSelection:
+    def test_exact_size_stock_is_used_for_matching_panels(self):
+        """18 panels of 968x612: the production sample uses 18 sheets of 968x612 (100%)."""
+        panels = [kw90("lux", 968, 612, 18)]
+        result = optimize(panels, candidates=KW90_STOCK)
+        assert_valid(result, panels)
+        assert used_sheets(result) == {"KW90 0.5X968X612": 18}
+        assert result.efficiency == pytest.approx(1.0)
+
+    def test_sheet_width_and_length_follow_the_panel(self):
+        """4 panels of 1056x612: the production sample uses one 1068x2456 sheet (99%)."""
+        panels = [kw90("lux", 1056, 612, 4)]
+        result = optimize(panels, candidates=KW90_STOCK)
+        assert used_sheets(result) == {"KW90 0.5X1068X2456": 1}
+
+    def test_fewest_sheets_prefers_long_sheets(self):
+        panels = [kw90("lux", 968, 612, 18)]
+        result = optimize(panels, candidates=KW90_STOCK, sheet_selection=SHEET_SELECTION_FEWEST)
+        assert_valid(result, panels)
+        assert len(result.placement_results) == 5   # 4 per 968x2456 or longer sheet
+        assert "KW90 0.5X968X612" not in used_sheets(result)
+
+    def test_only_the_given_candidates_are_used(self):
+        """Narrowing the candidates (材料の選定) changes which sheet is cut."""
+        panels = [kw90("lux", 968, 612, 6)]
+        only_long = [s for s in KW90_STOCK if s.height >= 2062]
+        result = optimize(panels, candidates=only_long)
+        assert set(used_sheets(result)) <= {s.name for s in only_long}
+        assert "KW90 0.5X968X612" not in used_sheets(result)
+
+    def test_panel_that_fits_no_candidate_is_unplaced(self):
+        panels = [kw90("wide", 1400, 1400, 1)]
+        result = optimize(panels, candidates=KW90_STOCK)
+        assert result.placement_results == []
+        assert len(result.unplaced_panels) == 1
+
+    def test_template_is_used_without_candidates(self):
+        result = optimize([kw90("a", 968, 612, 2)])
+        assert {(s.sheet.width, s.sheet.height) for s in result.placement_results} == {(1500.0, 3100.0)}
+
+    @pytest.mark.parametrize("seed", range(10))
+    @pytest.mark.parametrize("algorithm", ALGORITHMS)
+    @pytest.mark.parametrize("sheet_selection", [SHEET_SELECTION_YIELD, SHEET_SELECTION_FEWEST])
+    def test_random_batches_on_stock_sheets_keep_the_invariants(self, seed, algorithm, sheet_selection):
+        rng = random.Random(seed)
+        panels = [kw90(f"p{i}", rng.choice([428, 589, 634, 825.5, 918, 963, 968, 1056, 1263]),
+                       rng.choice([362, 407, 492, 517, 612]), rng.randint(1, 20))
+                  for i in range(rng.randint(2, 10))]
+        result = optimize(panels, kerf=0.0, algorithm=algorithm, candidates=KW90_STOCK,
+                          sheet_selection=sheet_selection)
+        assert_valid(result, panels)
+        assert result.unplaced_panels == []
+        assert {s.sheet.name for s in result.placement_results} <= {s.name for s in KW90_STOCK}
+
+
+class TestStockMatching:
+    def test_material_and_thickness_select_the_stock(self):
+        sheets = [stock(968, 2062), SteelSheet(width=968, height=2062, thickness=0.6, material="KW90"),
+                  SteelSheet(width=968, height=2062, thickness=0.5, material="SE/E8")]
+        assert matching_stock_sheets(sheets, "KW-90", 0.5) == [sheets[0]]
+        assert matching_stock_sheets(sheets, "kw90", 0.6) == [sheets[1]]
+        assert matching_stock_sheets(sheets, "SGCC", 0.5) == []
+
+    def test_processor_cuts_from_matching_stock_and_falls_back_to_the_template(self):
+        panels = [kw90("lux", 968, 612, 3), panel("other", 600, 900, 2)]
+        result = IndividualMaterialProcessor(stock_sheets=KW90_STOCK).process_all_materials(panels, kerf_width=0.0)
+        by_material = {r.batch.material_type: r for r in result.processing_results}
+        assert used_sheets(by_material["KW90"]) == {"KW90 0.5X968X612": 3}
+        assert {(s.sheet.width, s.sheet.height) for s in by_material["SGCC"].placement_results} == {(1500, 3100)}

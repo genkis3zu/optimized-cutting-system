@@ -60,7 +60,8 @@ def test_mixed_sizes_are_counted_once():
 def test_kerf_setting_reaches_the_optimizer():
     panels = [item("K", 750, 775, 8)]
     assert IntegratedProcessor().process_complete_workflow(panels).total_sheets_used == 1
-    assert IntegratedProcessor(kerf_width=3.0).process_complete_workflow(panels).total_sheets_used == 3
+    # With a 3mm kerf only 3 rows of 775 fit unrotated; turning a fourth panel gives 4 per sheet
+    assert IntegratedProcessor(kerf_width=3.0).process_complete_workflow(panels).total_sheets_used == 2
 
 
 def test_pi_code_expansion_is_applied_to_cutting_size():

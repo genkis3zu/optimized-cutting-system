@@ -10,9 +10,24 @@ import time
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 
-from models.core_models import Panel, SteelSheet, OptimizationType
+from models.core_models import Panel, SteelSheet
 from models.batch_models import MaterialBatch, ProcessingResult, BatchOptimizationResult, BatchStatus
-from core.batch_optimizer import MaterialBatchOptimizer
+from core.batch_optimizer import MaterialBatchOptimizer, ALGORITHM_AUTO, SHEET_SELECTION_YIELD
+from processing.input_parser import normalize_key
+
+
+def matching_stock_sheets(stock_sheets: List[SteelSheet], material: str, thickness: float) -> List[SteelSheet]:
+    """
+    Stock sheets of a material and thickness
+    指定の材質・板厚の登録材料
+
+    Material names are compared loosely (KW-90 and KW90 are the same material).
+    """
+    return [
+        sheet for sheet in stock_sheets
+        if normalize_key(sheet.material) == normalize_key(material)
+        and abs(sheet.thickness - thickness) < 0.01
+    ]
 
 
 @dataclass
@@ -40,9 +55,26 @@ class IndividualMaterialProcessor:
     各材料種類を個別に処理して最適効率を実現
     """
     
-    def __init__(self, sheet_templates: Optional[Dict[str, SteelSheet]] = None):
+    def __init__(
+        self,
+        sheet_templates: Optional[Dict[str, SteelSheet]] = None,
+        stock_sheets: Optional[List[SteelSheet]] = None,
+        algorithm: str = ALGORITHM_AUTO,
+        sheet_selection: str = SHEET_SELECTION_YIELD
+    ):
+        """
+        Args:
+            sheet_templates: fixed sheet per material, used for materials without registered stock
+            stock_sheets: registered stock sheets (登録材料) panels are cut from when their
+                material and thickness match
+            algorithm: placement algorithm (see core.batch_optimizer)
+            sheet_selection: how the next sheet is picked among matching stock sheets
+        """
         self.batch_optimizer = MaterialBatchOptimizer()
         self.logger = logging.getLogger(__name__)
+        self.stock_sheets = list(stock_sheets or [])
+        self.algorithm = algorithm
+        self.sheet_selection = sheet_selection
         
         # Default sheet templates by material type
         self.sheet_templates = sheet_templates or {
@@ -100,15 +132,16 @@ class IndividualMaterialProcessor:
             material_type=group.material_type,
             thickness=group.thickness,
             panels=group.panels,
-            sheet_template=sheet_template
+            sheet_template=sheet_template,
+            sheet_candidates=matching_stock_sheets(self.stock_sheets, group.material_type, group.thickness)
         )
         
         # Optimize the batch
         self.logger.info(f"Processing material group: {group.material_type}-{group.thickness}mm")
         self.logger.info(f"  Panels: {len(group.panels)} types, {group.total_panels} total")
-        self.logger.info(f"  Strategy: {batch.determine_optimization_type().value}")
+        self.logger.info(f"  Algorithm: {self.algorithm}, candidate sheets: {len(batch.candidate_sheets)}")
         
-        result = self.batch_optimizer.optimize_batch(batch, kerf_width)
+        result = self.batch_optimizer.optimize_batch(batch, kerf_width, self.algorithm, self.sheet_selection)
         
         self.logger.info(f"  Result: {result.efficiency:.1%} efficiency, "
                         f"{len(result.placement_results)} sheets, "

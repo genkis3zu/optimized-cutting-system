@@ -87,7 +87,7 @@ def sheets_used(at: AppTest) -> list:
             for sheet in batch.placement_results]
 
 
-@pytest.mark.parametrize("kerf, expected", [(0.0, [8]), (3.0, [3, 3, 2])])
+@pytest.mark.parametrize("kerf, expected", [(0.0, [8]), (3.0, [4, 4])])
 def test_optimization_uses_the_sidebar_kerf(kerf, expected):
     """2 x 4 panels of 750x775 fill a 1500x3100 sheet only when no kerf is left."""
     at = run(OPTIMIZATION,

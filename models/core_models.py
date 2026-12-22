@@ -91,6 +91,8 @@ class SteelSheet:
     cost_per_sheet: float = 15000.0  # JPY
     availability: int = 100  # Stock count
     priority: int = 1  # Usage priority
+    material_code: str = ""  # 資材コード (empty for a sheet template that is not in the material table)
+    name: str = ""  # 仕様名, e.g. "KW90 0.5X968X2062"
 
     def __post_init__(self):
         """Validate sheet dimensions"""
@@ -103,6 +105,11 @@ class SteelSheet:
     def area(self) -> float:
         """Calculate sheet area in mm²"""
         return self.width * self.height
+
+    @property
+    def display_name(self) -> str:
+        """Name shown in tables and charts"""
+        return self.name or f"{self.material} {self.thickness:g}X{self.width:g}X{self.height:g}"
 
 
 @dataclass

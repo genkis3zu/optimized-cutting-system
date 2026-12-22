@@ -33,6 +33,7 @@ class MaterialData:
     spec_name: str            # syuko (仕様名)
     unit: int                 # 単位 (通常2)
     area: float               # 面積
+    enabled: bool = True      # 板取りに使用する / Used as a candidate sheet for optimization
     created_at: datetime = field(default_factory=datetime.now)
 
     @property
@@ -117,6 +118,11 @@ class MaterialDatabase:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
+
+            # Databases created before the "enabled" flag existed
+            columns = [row[1] for row in conn.execute('PRAGMA table_info(materials)')]
+            if 'enabled' not in columns:
+                conn.execute('ALTER TABLE materials ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1')
 
             # PI codes table
             conn.execute('''
@@ -404,6 +410,73 @@ class MaterialDatabase:
 
         return loaded_count
 
+    @staticmethod
+    def _material_from_row(row: sqlite3.Row) -> MaterialData:
+        """Build MaterialData from a materials table row"""
+        return MaterialData(
+            material_code=row['material_code'],
+            material_type=row['material_type'],
+            thickness=row['thickness'],
+            width=row['width'],
+            height=row['height'],
+            spec_name=row['spec_name'],
+            unit=row['unit'],
+            area=row['area'],
+            enabled=bool(row['enabled'])
+        )
+
+    def save_materials(self, materials: List[MaterialData]) -> int:
+        """
+        Insert or update materials (matched by material_code)
+        材料を登録・更新（資材コードで照合）
+
+        Returns:
+            Number of materials written
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.executemany('''
+                INSERT INTO materials
+                (material_code, material_type, thickness, width, height, spec_name, unit, area, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(material_code) DO UPDATE SET
+                    material_type = excluded.material_type,
+                    thickness = excluded.thickness,
+                    width = excluded.width,
+                    height = excluded.height,
+                    spec_name = excluded.spec_name,
+                    unit = excluded.unit,
+                    area = excluded.area,
+                    enabled = excluded.enabled
+            ''', [
+                (m.material_code, m.material_type, m.thickness, m.width, m.height,
+                 m.spec_name, m.unit, m.width * m.height, int(m.enabled))
+                for m in materials
+            ])
+            conn.commit()
+        return len(materials)
+
+    def delete_materials(self, material_codes: List[str]) -> int:
+        """
+        Delete materials by code
+        資材コードを指定して材料を削除
+
+        Returns:
+            Number of materials deleted
+        """
+        if not material_codes:
+            return 0
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.executemany(
+                'DELETE FROM materials WHERE material_code = ?',
+                [(code,) for code in material_codes]
+            )
+            conn.commit()
+            return cursor.rowcount
+
+    def get_enabled_materials(self) -> List[MaterialData]:
+        """Materials marked for use in optimization"""
+        return [material for material in self.get_all_materials() if material.enabled]
+
     def get_material_by_code(self, material_code: str) -> Optional[MaterialData]:
         """Get material by code"""
         with sqlite3.connect(self.db_path) as conn:
@@ -415,16 +488,7 @@ class MaterialDatabase:
             row = cursor.fetchone()
 
             if row:
-                return MaterialData(
-                    material_code=row['material_code'],
-                    material_type=row['material_type'],
-                    thickness=row['thickness'],
-                    width=row['width'],
-                    height=row['height'],
-                    spec_name=row['spec_name'],
-                    unit=row['unit'],
-                    area=row['area']
-                )
+                return self._material_from_row(row)
         return None
 
     def get_pi_code(self, pi_code: str) -> Optional[PiCodeData]:
@@ -457,19 +521,10 @@ class MaterialDatabase:
         materials = []
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-            cursor = conn.execute('SELECT * FROM materials ORDER BY material_type, thickness')
+            cursor = conn.execute('SELECT * FROM materials ORDER BY material_type, thickness, width, height')
 
             for row in cursor.fetchall():
-                materials.append(MaterialData(
-                    material_code=row['material_code'],
-                    material_type=row['material_type'],
-                    thickness=row['thickness'],
-                    width=row['width'],
-                    height=row['height'],
-                    spec_name=row['spec_name'],
-                    unit=row['unit'],
-                    area=row['area']
-                ))
+                materials.append(self._material_from_row(row))
 
         return materials
 
@@ -491,16 +546,7 @@ class MaterialDatabase:
             ''')
 
             for row in cursor.fetchall():
-                materials.append(MaterialData(
-                    material_code=row['material_code'],
-                    material_type=row['material_type'],
-                    thickness=row['thickness'],
-                    width=row['width'],
-                    height=row['height'],
-                    spec_name=row['spec_name'],
-                    unit=row['unit'],
-                    area=row['area']
-                ))
+                materials.append(self._material_from_row(row))
 
         return materials
 

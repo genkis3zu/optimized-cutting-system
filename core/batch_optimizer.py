@@ -10,12 +10,35 @@ import time
 from typing import List, Optional, Tuple
 from dataclasses import dataclass
 
-from models.core_models import Panel, SteelSheet, PlacedPanel, PlacementResult, OptimizationType
+from models.core_models import Panel, SteelSheet, PlacedPanel, PlacementResult
 from models.batch_models import MaterialBatch, ProcessingResult, BatchStatus
 
 
 # Tolerance for floating point comparisons of millimetre dimensions
 EPSILON = 1e-6
+
+# Placement algorithms (アルゴリズム)
+ALGORITHM_AUTO = "auto"     # 自動: run both and keep the better result
+ALGORITHM_GRID = "grid"     # サイズ別グリッド: one panel size per sheet, laid out as a grid
+ALGORITHM_SHELF = "shelf"   # 棚方式: rows of mixed sizes, largest first
+ALGORITHMS = (ALGORITHM_AUTO, ALGORITHM_GRID, ALGORITHM_SHELF)
+
+# How the next sheet is picked when several stock sheets are available (母材の選び方)
+SHEET_SELECTION_YIELD = "yield"     # 歩留まり優先: the sheet with the least waste
+SHEET_SELECTION_FEWEST = "fewest"   # 枚数優先: the sheet that takes the most panels
+SHEET_SELECTIONS = (SHEET_SELECTION_YIELD, SHEET_SELECTION_FEWEST)
+
+
+def sheet_choice_key(result: PlacementResult, sheet_selection: str) -> Tuple:
+    """
+    Sort key to compare what candidate sheets would hold next (larger is better)
+    候補シートの配置結果を比べるためのキー（大きいほど良い）
+    """
+    efficiency = round(result.efficiency, 6)
+    count = len(result.panels)
+    if sheet_selection == SHEET_SELECTION_FEWEST:
+        return (count, efficiency, -result.sheet.area)
+    return (efficiency, count, -result.sheet.area)
 
 
 @dataclass(frozen=True)
@@ -174,11 +197,15 @@ class ComplexAlgorithmOptimizer:
     def optimize_complex_batch(
         self,
         batch: MaterialBatch,
-        kerf_width: float = 3.0
+        kerf_width: float = 3.0,
+        sheet_selection: str = SHEET_SELECTION_YIELD
     ) -> ProcessingResult:
         """
         Optimize a batch of mixed panel sizes, sheet by sheet
         サイズ混在のバッチをシートごとに最適化
+
+        For every new sheet each candidate stock sheet is tried with the
+        panels still to place, and the best one is used.
         """
         individual_panels = batch.get_individual_panels()
         individual_panels.sort(key=lambda p: p.cutting_area, reverse=True)
@@ -188,7 +215,11 @@ class ComplexAlgorithmOptimizer:
         sheet_id = 1
 
         while unplaced_panels:
-            result = self._pack_single_sheet(unplaced_panels, batch.sheet_template, kerf_width, sheet_id)
+            attempts = [
+                self._pack_single_sheet(unplaced_panels, sheet, kerf_width, sheet_id)
+                for sheet in batch.candidate_sheets
+            ]
+            result = max(attempts, key=lambda attempt: sheet_choice_key(attempt, sheet_selection))
             if not result.panels:  # No panels could be placed
                 break
 
@@ -296,69 +327,94 @@ class MaterialBatchOptimizer:
     def optimize_batch(
         self,
         batch: MaterialBatch,
-        kerf_width: float = 3.0
+        kerf_width: float = 3.0,
+        algorithm: str = ALGORITHM_AUTO,
+        sheet_selection: str = SHEET_SELECTION_YIELD
     ) -> ProcessingResult:
         """
-        Optimize a material batch using appropriate strategy
-        適切な戦略を使用して材料バッチを最適化
+        Optimize a material batch with the chosen algorithm
+        選択されたアルゴリズムで材料バッチを最適化
+
+        algorithm:
+            "grid"  - one panel size per sheet, laid out as a grid (サイズ別グリッド)
+            "shelf" - rows of mixed sizes, largest first (棚方式)
+            "auto"  - run both and keep the better result: fewer unplaced panels,
+                      then higher efficiency, then fewer sheets (grid wins ties)
+        sheet_selection: how the next sheet is picked among batch.candidate_sheets
         """
+        if algorithm not in ALGORITHMS:
+            raise ValueError(f"Unknown algorithm: {algorithm}")
+        if sheet_selection not in SHEET_SELECTIONS:
+            raise ValueError(f"Unknown sheet selection: {sheet_selection}")
+
         start_time = time.time()
+        self.logger.info(f"Optimizing batch {batch.material_type} with algorithm {algorithm}")
 
-        # Determine optimization type
-        optimization_type = batch.determine_optimization_type()
-        self.logger.info(f"Optimizing batch {batch.material_type} with {optimization_type.value}")
+        results = []
+        if algorithm in (ALGORITHM_AUTO, ALGORITHM_GRID):
+            results.append(self._optimize_by_size(batch, kerf_width, sheet_selection))
+        if algorithm in (ALGORITHM_AUTO, ALGORITHM_SHELF):
+            results.append(self.complex_optimizer.optimize_complex_batch(batch, kerf_width, sheet_selection))
 
-        if optimization_type == OptimizationType.SIMPLE_MATH:
-            result = self._optimize_with_simple_math(batch, kerf_width)
-        else:
-            result = self.complex_optimizer.optimize_complex_batch(batch, kerf_width)
-
+        result = min(results, key=lambda r: (
+            len(r.unplaced_panels), -round(r.efficiency, 6), len(r.placement_results)
+        ))
         result.processing_time = time.time() - start_time
 
         # Update batch status
         if result.efficiency >= 0.7 and not result.unplaced_panels:
             batch.status = BatchStatus.COMPLETED
-        elif result.efficiency < 0.7 or result.unplaced_panels:
-            batch.status = BatchStatus.LOW_EFFICIENCY
         else:
-            batch.status = BatchStatus.FAILED
+            batch.status = BatchStatus.LOW_EFFICIENCY
 
         return result
 
-    def _optimize_with_simple_math(
+    def _optimize_by_size(
         self,
         batch: MaterialBatch,
-        kerf_width: float
+        kerf_width: float,
+        sheet_selection: str = SHEET_SELECTION_YIELD
     ) -> ProcessingResult:
         """
-        Optimize a batch whose panels all share one cutting size
-        切断サイズが1種類のバッチを単純計算で最適化
+        Lay out each panel size on its own sheets as a grid
+        パネルサイズごとに、専用のシートへグリッド状に配置
 
-        The batch may hold several panel rows (e.g. separate orders) as long
-        as they have the same cutting size.
+        Rows of the batch with the same cutting size (e.g. separate orders) are
+        handled together. For every new sheet the candidate stock sheet that
+        suits the remaining quantity best is used.
         """
-        if batch.unique_sizes != 1:
-            raise ValueError("Simple math optimization requires a single panel size")
-
-        individual_panels = batch.get_individual_panels()
-        allow_rotation = all(panel.allow_rotation for panel in batch.panels)
-        layout = self.simple_calculator.plan_layout(
-            batch.panels[0], batch.sheet_template, kerf_width, allow_rotation
-        )
+        groups = {}
+        for panel in batch.get_individual_panels():
+            groups.setdefault((panel.cutting_width, panel.cutting_height), []).append(panel)
 
         placement_results = []
-        unplaced_panels = individual_panels
+        unplaced_panels = []
 
-        if layout is not None:
-            unplaced_panels = []
-            for start in range(0, len(individual_panels), layout.capacity):
-                placement_results.append(self.simple_calculator.place_on_sheet(
-                    individual_panels[start:start + layout.capacity],
-                    layout,
-                    batch.sheet_template,
-                    kerf_width,
-                    sheet_id=len(placement_results) + 1
-                ))
+        # Largest panels first, so sheet numbers follow the same order as the shelf algorithm
+        for size in sorted(groups, key=lambda size: size[0] * size[1], reverse=True):
+            remaining = groups[size]
+            allow_rotation = all(panel.allow_rotation for panel in remaining)
+
+            # Layouts do not depend on the quantity, so work them out once per size
+            layouts = []
+            for sheet in batch.candidate_sheets:
+                layout = self.simple_calculator.plan_layout(remaining[0], sheet, kerf_width, allow_rotation)
+                if layout is not None:
+                    layouts.append((sheet, layout))
+
+            while remaining and layouts:
+                attempts = [
+                    self.simple_calculator.place_on_sheet(
+                        remaining[:layout.capacity], layout, sheet, kerf_width,
+                        sheet_id=len(placement_results) + 1
+                    )
+                    for sheet, layout in layouts
+                ]
+                result = max(attempts, key=lambda attempt: sheet_choice_key(attempt, sheet_selection))
+                placement_results.append(result)
+                remaining = remaining[len(result.panels):]
+
+            unplaced_panels.extend(remaining)
 
         return ProcessingResult(
             batch=batch,
@@ -366,3 +422,4 @@ class MaterialBatchOptimizer:
             unplaced_panels=unplaced_panels,
             algorithm_used="SimpleMath"
         )
+
