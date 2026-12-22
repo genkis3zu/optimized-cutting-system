@@ -151,11 +151,15 @@ def build_panel_table(result: BatchOptimizationResult) -> pd.DataFrame:
             piece_ids = [panel.id] if panel.quantity == 1 else [f"{panel.id}_{i+1}" for i in range(panel.quantity)]
             sheets = {}
             placed_count = 0
+            offcut_count = 0
             for piece_id in piece_ids:
                 for placement in placed_on.get(piece_id, [])[:1]:
                     placed_count += 1
                     name = placement.sheet.display_name
                     sheets.setdefault(name, set()).add(placement.sheet_id)
+                    offcut_count += sum(
+                        1 for placed in placement.panels if placed.panel.id == piece_id and placed.from_offcut
+                    )
 
             rows.append({
                 'パネルID': panel.id,
@@ -170,6 +174,7 @@ def build_panel_table(result: BatchOptimizationResult) -> pd.DataFrame:
                 '展開H': panel.cutting_height,
                 '鋼板サイズ': '、'.join(f"{name} ×{len(ids)}" for name, ids in sheets.items()),
                 '配置数': placed_count,
+                'うち残材取り': offcut_count,
                 '未配置数': panel.quantity - placed_count,
             })
     return pd.DataFrame(rows)
@@ -191,9 +196,29 @@ def build_sheet_table(result: BatchOptimizationResult) -> pd.DataFrame:
                 '資材コード': placement.sheet.material_code or '（テンプレート）',
                 'パネル数': len(placement.panels),
                 '取り内訳（展開寸法×枚数）': '、'.join(f"{size} ×{count}" for size, count in counts.items()),
+                'うち残材取り': sum(1 for placed in placement.panels if placed.from_offcut),
+                '未使用の残材': '、'.join(f"{width:g}×{height:g}" for _, _, width, height in placement.offcuts),
                 '歩留まり率': f"{placement.efficiency:.0%}",
             })
     return pd.DataFrame(rows)
+
+def build_offcut_table(result: BatchOptimizationResult) -> pd.DataFrame:
+    """Unused pieces left on the sheets, largest first (未使用の残材)"""
+    rows = []
+    for batch_result in result.processing_results:
+        for placement in batch_result.placement_results:
+            for _, _, width, height in placement.offcuts:
+                rows.append({
+                    '材質': batch_result.batch.material_type,
+                    '板厚(mm)': batch_result.batch.thickness,
+                    'シート': placement.sheet_id,
+                    '鋼板サイズ': placement.sheet.display_name,
+                    '残材W': width,
+                    '残材H': height,
+                    '面積(m²)': round(width * height / 1_000_000, 3),
+                })
+    columns = ['材質', '板厚(mm)', 'シート', '鋼板サイズ', '残材W', '残材H', '面積(m²)']
+    return pd.DataFrame(rows, columns=columns).sort_values('面積(m²)', ascending=False, kind='stable')
 
 def render_cutting_tables(result: BatchOptimizationResult):
     """Render the results as tables (使用材料・パネル別・シート別)"""
@@ -203,6 +228,7 @@ def render_cutting_tables(result: BatchOptimizationResult):
         ("使用材料の集計", "どの材料を何枚使うか", build_material_usage_table(result), "material_usage"),
         ("パネル別の板取り", "各パネルをどの材料から取るか", build_panel_table(result), "panel_cutting"),
         ("シート別の明細", "切断するシート1枚ごとの内容", build_sheet_table(result), "sheet_detail"),
+        ("未使用の残材", "どのパネルにも使われずに残った部分（各辺 50mm 以上）", build_offcut_table(result), "offcuts"),
     ]
 
     for title, description, table, file_stem in tables:
@@ -359,6 +385,7 @@ def render_cutting_plans(result: BatchOptimizationResult):
             '位置': f"({placed_panel.x:.0f}, {placed_panel.y:.0f})",
             'サイズ': f"{placed_panel.actual_width:.0f}×{placed_panel.actual_height:.0f}mm",
             '回転': "あり" if placed_panel.rotated else "なし",
+            '残材取り': "○" if placed_panel.from_offcut else "",
             '面積': f"{placed_panel.actual_width * placed_panel.actual_height:,.0f}mm²"
         })
     
@@ -379,6 +406,22 @@ def create_cutting_plan_visualization(placement: PlacementResult):
         fillcolor="rgba(211, 211, 211, 0.1)"
     )
     
+    # Unused offcuts: dashed outline with their size
+    for x, y, width, height in placement.offcuts:
+        fig.add_shape(
+            type="rect",
+            x0=x, y0=y, x1=x + width, y1=y + height,
+            line=dict(color="gray", width=1, dash="dash"),
+            fillcolor="rgba(160, 160, 160, 0.12)"
+        )
+        fig.add_annotation(
+            x=x + width / 2, y=y + height / 2,
+            text=f"残材 {width:g}×{height:g}",
+            showarrow=False,
+            font=dict(color="gray", size=10),
+            textangle=-90 if height > width else 0  # write along a tall, narrow strip
+        )
+
     # Color palette for panels
     colors = px.colors.qualitative.Set3
     
@@ -401,9 +444,11 @@ def create_cutting_plan_visualization(placement: PlacementResult):
         center_x = placed_panel.x + placed_panel.actual_width / 2
         center_y = placed_panel.y + placed_panel.actual_height / 2
         
+        # Notes go on their own line so that labels of neighbouring panels do not run into each other
+        notes = [note for note, applies in (("回転", placed_panel.rotated), ("残材取り", placed_panel.from_offcut)) if applies]
         label = f"{placed_panel.panel.id}"
-        if placed_panel.rotated:
-            label += " (回転)"
+        if notes:
+            label += f"<br>({'・'.join(notes)})"
         
         fig.add_annotation(
             x=center_x,
@@ -663,6 +708,7 @@ def create_cutting_instructions(result: BatchOptimizationResult) -> str:
             
             for j, panel in enumerate(placement.panels):
                 rotation = " (回転)" if panel.rotated else ""
+                rotation += " (残材取り)" if panel.from_offcut else ""
                 instructions.append(f"    パネル {j+1}: {panel.panel.id} 位置 ({panel.x:.0f},{panel.y:.0f}) "
                                  f"サイズ {panel.actual_width:.0f}x{panel.actual_height:.0f}mm{rotation}")
         

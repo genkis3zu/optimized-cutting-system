@@ -203,7 +203,8 @@ class TestRegisteredMaterials:
         ).process_all_materials(self.PANELS, kerf_width=0.0)
         at = run(RESULTS, panels=self.PANELS, optimization_results=result)
         assert errors(at) == []
-        usage, per_panel, per_sheet = [frame.value for frame in at.dataframe[:3]]
+        usage, per_panel, per_sheet, offcuts = [frame.value for frame in at.dataframe[:4]]
+        assert len(offcuts) == 0   # 968x612 panels on 968x612 sheets leave nothing
         assert usage.iloc[0].to_dict() == {
             "材質": "KW90", "板厚(mm)": 0.5, "鋼板サイズ": "KW90 0.5X968X612", "資材コード": "064766",
             "使用枚数": 18, "パネル数": 18, "素材総面積(m²)": 10.663, "製品総面積(m²)": 10.663, "歩留まり率": "100%",
@@ -294,3 +295,49 @@ def test_material_alias_table_is_replaced_as_a_whole(app_database):
     assert app_database.get_material_aliases() == {"A-1": "KW90", "B-2": "SE/E8"}
     app_database.save_material_aliases({"B-2": "KW90"})
     assert app_database.get_material_aliases() == {"B-2": "KW90"}
+
+
+class TestOffcutReuseOnThePages:
+    """残材の再利用: the setting on the Optimization page and what the Results page shows."""
+
+    PANELS = [Panel("large", 1192, 571, 2, "KW90", 0.5, expanded_width=1268, expanded_height=612),
+              Panel("small", 513, 571, 2, "KW90", 0.5, expanded_width=589, expanded_height=612)]
+    LONG_SHEET_ONLY = {"algorithm": "grid", "sheet_selection": "fewest", "use_registered_stock": True,
+                       "excluded_stock_codes": []}
+
+    def optimize(self, reuse_offcuts: bool) -> AppTest:
+        settings = dict(self.LONG_SHEET_ONLY, reuse_offcuts=reuse_offcuts)
+        at = run(OPTIMIZATION, panels=self.PANELS, optimization_settings=settings,
+                 optimization_constraints=OptimizationConstraints(kerf_width=0.0))
+        assert errors(at) == []
+        at = click(at, "最適化を開始")
+        assert errors(at) == []
+        return at
+
+    @staticmethod
+    def offcut_pieces(at: AppTest) -> int:
+        return sum(pp.from_offcut
+                   for batch in at.session_state.optimization_results.processing_results
+                   for sheet in batch.placement_results for pp in sheet.panels)
+
+    def test_setting_switches_offcut_reuse(self):
+        assert self.offcut_pieces(self.optimize(reuse_offcuts=True)) > 0
+        assert self.offcut_pieces(self.optimize(reuse_offcuts=False)) == 0
+
+    def test_settings_saved_before_the_option_existed_still_work(self):
+        at = run(OPTIMIZATION, panels=self.PANELS, optimization_settings=dict(self.LONG_SHEET_ONLY))
+        assert errors(at) == []
+        assert at.session_state.optimization_settings["reuse_offcuts"] is True
+
+    def test_results_show_offcut_pieces_and_unused_offcuts(self):
+        stock_sheet = SteelSheet(width=1268, height=2062, thickness=0.5, material="KW90",
+                                 material_code="064741", name="KW90 0.5X1268X2062")
+        result = IndividualMaterialProcessor(stock_sheets=[stock_sheet], algorithm="grid").process_all_materials(
+            self.PANELS, kerf_width=0.0)
+        at = run(RESULTS, panels=self.PANELS, optimization_results=result)
+        assert errors(at) == []
+        usage, per_panel, per_sheet, offcuts = [frame.value for frame in at.dataframe[:4]]
+        assert usage.iloc[0]["使用枚数"] == 1
+        assert dict(zip(per_panel["パネルID"], per_panel["うち残材取り"])) == {"large": 0, "small": 2}
+        assert per_sheet.iloc[0]["うち残材取り"] == 2
+        assert [(row["残材W"], row["残材H"]) for _, row in offcuts.iterrows()] == [(1268.0, 226.0), (90.0, 612.0)]

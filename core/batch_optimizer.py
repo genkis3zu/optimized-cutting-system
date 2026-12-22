@@ -41,6 +41,34 @@ def sheet_choice_key(result: PlacementResult, sheet_selection: str) -> Tuple:
     return (efficiency, count, -result.sheet.area)
 
 
+# Remainders narrower than the smallest panel (50mm) are scrap, not offcuts worth listing or filling
+MIN_OFFCUT_SIZE = 50.0
+
+
+@dataclass(frozen=True)
+class Rect:
+    """
+    Rectangle on a sheet (mm, origin at the sheet's bottom-left corner)
+    シート上の長方形
+    """
+    x: float
+    y: float
+    width: float
+    height: float
+
+    @property
+    def area(self) -> float:
+        return max(self.width, 0.0) * max(self.height, 0.0)
+
+    @property
+    def is_usable(self) -> bool:
+        """Large enough to hold a panel or to keep as an offcut"""
+        return self.width >= MIN_OFFCUT_SIZE - EPSILON and self.height >= MIN_OFFCUT_SIZE - EPSILON
+
+    def as_tuple(self) -> Tuple[float, float, float, float]:
+        return (self.x, self.y, self.width, self.height)
+
+
 @dataclass(frozen=True)
 class GridLayout:
     """
@@ -88,23 +116,34 @@ class SimpleMathCalculator:
         """
         if allow_rotation is None:
             allow_rotation = panel.allow_rotation
+        return self.plan_layout_in(panel, sheet.width, sheet.height, kerf_width, allow_rotation)
 
-        layout = self._grid(panel.cutting_width, panel.cutting_height, sheet, kerf_width, rotated=False)
+    def plan_layout_in(
+        self,
+        panel: Panel,
+        width: float,
+        height: float,
+        kerf_width: float,
+        allow_rotation: bool
+    ) -> Optional[GridLayout]:
+        """Same as plan_layout, for any rectangle (a whole sheet or what is left of one)"""
+        layout = self._grid(panel.cutting_width, panel.cutting_height, width, height, kerf_width, rotated=False)
         if layout is None and allow_rotation:
-            layout = self._grid(panel.cutting_height, panel.cutting_width, sheet, kerf_width, rotated=True)
+            layout = self._grid(panel.cutting_height, panel.cutting_width, width, height, kerf_width, rotated=True)
         return layout
 
     def _grid(
         self,
         cell_width: float,
         cell_height: float,
-        sheet: SteelSheet,
+        width: float,
+        height: float,
         kerf_width: float,
         rotated: bool
     ) -> Optional[GridLayout]:
         """Grid of cell_width x cell_height cells separated by the kerf, or None if none fits"""
-        columns = int((sheet.width + kerf_width + EPSILON) // (cell_width + kerf_width))
-        rows = int((sheet.height + kerf_width + EPSILON) // (cell_height + kerf_width))
+        columns = int((width + kerf_width + EPSILON) // (cell_width + kerf_width))
+        rows = int((height + kerf_width + EPSILON) // (cell_height + kerf_width))
         if columns < 1 or rows < 1:
             return None
         return GridLayout(columns, rows, cell_width, cell_height, rotated)
@@ -186,6 +225,133 @@ class SimpleMathCalculator:
         return result
 
 
+class SheetFill:
+    """
+    One sheet being filled: a grid of the main panel size, then other sizes in what is left
+    1枚のシートへの配置: 主サイズをグリッドで並べ、余り（残材）に他のサイズを入れる
+
+    Every placement is a grid in the corner of a free rectangle. What remains of
+    that rectangle is split into rectangles by edge-to-edge cuts, so the whole
+    sheet can be cut with a guillotine.
+
+    Panels are taken from the front of each size group; `taken` records how many
+    per size, so trying several sheets does not disturb the groups.
+    """
+
+    def __init__(self, calculator: SimpleMathCalculator, groups: dict, kerf_width: float):
+        self.calculator = calculator
+        self.groups = groups
+        self.kerf_width = kerf_width
+        self.taken = {}
+        self.placed_panels: List[PlacedPanel] = []
+        self.offcuts: List[Rect] = []
+        self.main_layout: Optional[GridLayout] = None
+
+    def remaining(self, size) -> List[Panel]:
+        """Panels of a size not yet placed, on this sheet or earlier ones"""
+        return self.groups[size][self.taken.get(size, 0):]
+
+    def _layout(self, size, rect: Rect) -> Optional[GridLayout]:
+        panels = self.remaining(size)
+        if not panels:
+            return None
+        allow_rotation = all(panel.allow_rotation for panel in panels)
+        return self.calculator.plan_layout_in(panels[0], rect.width, rect.height, self.kerf_width, allow_rotation)
+
+    def place(self, rect: Rect, size, from_offcut: bool) -> Optional[List[Rect]]:
+        """
+        Place as many panels of one size as fit (and remain) in the rectangle's corner
+
+        Returns the rectangles left over, or None when no panel of that size fits.
+        """
+        layout = self._layout(size, rect)
+        if layout is None:
+            return None
+        if not from_offcut:
+            self.main_layout = layout
+
+        panels = self.remaining(size)[:layout.capacity]
+        step_x = layout.cell_width + self.kerf_width
+        step_y = layout.cell_height + self.kerf_width
+        for index, panel in enumerate(panels):
+            row, column = divmod(index, layout.columns)
+            self.placed_panels.append(PlacedPanel(
+                panel=panel,
+                x=rect.x + column * step_x,
+                y=rect.y + row * step_y,
+                rotated=layout.rotated,
+                from_offcut=from_offcut
+            ))
+        self.taken[size] = self.taken.get(size, 0) + len(panels)
+
+        return self._leftovers(rect, layout, len(panels))
+
+    def _leftovers(self, rect: Rect, layout: GridLayout, count: int) -> List[Rect]:
+        """Rectangles left of `rect` after a grid of `count` panels in its corner"""
+        kerf = self.kerf_width
+        step_x = layout.cell_width + kerf
+        step_y = layout.cell_height + kerf
+
+        rows_used = -(-count // layout.columns)
+        in_last_row = count - (rows_used - 1) * layout.columns
+        columns_used = layout.columns if rows_used > 1 else in_last_row
+        block_width = columns_used * step_x - kerf
+        block_height = rows_used * step_y - kerf
+
+        beside_x, beside_width = rect.x + block_width + kerf, rect.width - block_width - kerf
+        beyond_y, beyond_height = rect.y + block_height + kerf, rect.height - block_height - kerf
+
+        # Two ways to cut the block off: across the full width first, or down the full height first.
+        # Keep the one that leaves the larger single piece.
+        across_first = [Rect(rect.x, beyond_y, rect.width, beyond_height),
+                        Rect(beside_x, rect.y, beside_width, block_height)]
+        down_first = [Rect(beside_x, rect.y, beside_width, rect.height),
+                      Rect(rect.x, beyond_y, block_width, beyond_height)]
+        leftovers = max(across_first, down_first, key=lambda rects: max(r.area for r in rects))
+
+        # An incomplete last row leaves its unused end
+        if rows_used > 1 and in_last_row < layout.columns:
+            leftovers = leftovers + [Rect(
+                rect.x + in_last_row * step_x,
+                rect.y + (rows_used - 1) * step_y,
+                block_width - in_last_row * step_x,
+                layout.cell_height
+            )]
+
+        return [leftover for leftover in leftovers if leftover.is_usable]
+
+    def fill(self, rect: Rect) -> None:
+        """Put panels into a leftover rectangle, largest covered area first, and into what that leaves"""
+        best_size, best_area = None, 0.0
+        for size in self.groups:
+            layout = self._layout(size, rect)
+            if layout is None:
+                continue
+            count = min(layout.capacity, len(self.remaining(size)))
+            area = count * layout.cell_width * layout.cell_height
+            if area > best_area:
+                best_size, best_area = size, area
+
+        if best_size is None:
+            self.offcuts.append(rect)
+            return
+
+        for leftover in self.place(rect, best_size, from_offcut=True):
+            self.fill(leftover)
+
+    def result(self, sheet: SteelSheet, sheet_id: int) -> PlacementResult:
+        """The sheet as a placement result"""
+        columns = self.main_layout.columns if self.main_layout else 0
+        return PlacementResult(
+            sheet_id=sheet_id,
+            material_block=sheet.material,
+            sheet=sheet,
+            panels=self.placed_panels,
+            algorithm="SimpleMath_VerticalStack" if columns == 1 else "SimpleMath_Grid",
+            offcuts=[rect.as_tuple() for rect in self.offcuts]
+        )
+
+
 class ComplexAlgorithmOptimizer:
     """
     Complex algorithm optimizer for cases where simple math is insufficient
@@ -257,6 +423,7 @@ class ComplexAlgorithmOptimizer:
         current_x = 0.0
         current_y = 0.0
         row_height = 0.0
+        finished_rows = []  # (x after the last panel, y, height) of rows that were closed
 
         for panel in panels:
             orientation = self._fitting_orientation(panel, current_x, current_y, sheet)
@@ -266,6 +433,7 @@ class ComplexAlgorithmOptimizer:
                 next_y = current_y + row_height + kerf_width
                 orientation = self._fitting_orientation(panel, 0.0, next_y, sheet)
                 if orientation is not None:
+                    finished_rows.append((current_x, current_y, row_height))
                     current_x, current_y, row_height = 0.0, next_y, 0.0
 
             if orientation is None:
@@ -276,12 +444,22 @@ class ComplexAlgorithmOptimizer:
             current_x += width + kerf_width
             row_height = max(row_height, height)
 
+        # What is left: the end of every row, and the strip beyond the last row
+        offcuts = []
+        if placed_panels:
+            rows = finished_rows + [(current_x, current_y, row_height)]
+            leftovers = [Rect(x, y, sheet.width - x, height) for x, y, height in rows]
+            beyond = current_y + row_height + kerf_width
+            leftovers.append(Rect(0.0, beyond, sheet.width, sheet.height - beyond))
+            offcuts = [rect.as_tuple() for rect in leftovers if rect.is_usable]
+
         return PlacementResult(
             sheet_id=sheet_id,
             material_block=sheet.material,
             sheet=sheet,
             panels=placed_panels,
-            algorithm="ComplexAlgorithm_FirstFit"
+            algorithm="ComplexAlgorithm_FirstFit",
+            offcuts=offcuts
         )
 
     def _fitting_orientation(
@@ -330,7 +508,8 @@ class MaterialBatchOptimizer:
         batch: MaterialBatch,
         kerf_width: float = 3.0,
         algorithm: str = ALGORITHM_AUTO,
-        sheet_selection: str = SHEET_SELECTION_YIELD
+        sheet_selection: str = SHEET_SELECTION_YIELD,
+        reuse_offcuts: bool = True
     ) -> ProcessingResult:
         """
         Optimize a material batch with the chosen algorithm
@@ -342,6 +521,8 @@ class MaterialBatchOptimizer:
             "auto"  - run both and keep the better result: fewer unplaced panels,
                       then higher efficiency, then fewer sheets (grid wins ties)
         sheet_selection: how the next sheet is picked among batch.candidate_sheets
+        reuse_offcuts: with "grid", put other panel sizes into what a sheet's grid
+            leaves over (残材の再利用). "shelf" mixes sizes on a sheet either way.
         """
         if algorithm not in ALGORITHMS:
             raise ValueError(f"Unknown algorithm: {algorithm}")
@@ -353,7 +534,7 @@ class MaterialBatchOptimizer:
 
         results = []
         if algorithm in (ALGORITHM_AUTO, ALGORITHM_GRID):
-            results.append(self._optimize_by_size(batch, kerf_width, sheet_selection))
+            results.append(self._optimize_by_size(batch, kerf_width, sheet_selection, reuse_offcuts))
         if algorithm in (ALGORITHM_AUTO, ALGORITHM_SHELF):
             results.append(self.complex_optimizer.optimize_complex_batch(batch, kerf_width, sheet_selection))
 
@@ -374,48 +555,53 @@ class MaterialBatchOptimizer:
         self,
         batch: MaterialBatch,
         kerf_width: float,
-        sheet_selection: str = SHEET_SELECTION_YIELD
+        sheet_selection: str = SHEET_SELECTION_YIELD,
+        reuse_offcuts: bool = True
     ) -> ProcessingResult:
         """
         Lay out each panel size on its own sheets as a grid
         パネルサイズごとに、専用のシートへグリッド状に配置
 
         Rows of the batch with the same cutting size (e.g. separate orders) are
-        handled together. For every new sheet the candidate stock sheet that
-        suits the remaining quantity best is used.
+        handled together. With reuse_offcuts, what the grid leaves of a sheet is
+        filled with panels of the other sizes. For every new sheet each candidate
+        stock sheet is tried, and the one that ends up best is used.
         """
         groups = {}
         for panel in batch.get_individual_panels():
             groups.setdefault((panel.cutting_width, panel.cutting_height), []).append(panel)
+        # Largest panels first, so sheet numbers follow the same order as the shelf algorithm
+        groups = {size: groups[size] for size in sorted(groups, key=lambda size: size[0] * size[1], reverse=True)}
 
         placement_results = []
         unplaced_panels = []
 
-        # Largest panels first, so sheet numbers follow the same order as the shelf algorithm
-        for size in sorted(groups, key=lambda size: size[0] * size[1], reverse=True):
-            remaining = groups[size]
-            allow_rotation = all(panel.allow_rotation for panel in remaining)
+        for main_size in groups:
+            while groups[main_size]:
+                attempts = []
+                for sheet in batch.candidate_sheets:
+                    sheet_fill = SheetFill(self.simple_calculator, groups, kerf_width)
+                    leftovers = sheet_fill.place(Rect(0.0, 0.0, sheet.width, sheet.height), main_size, from_offcut=False)
+                    if leftovers is None:
+                        continue  # this size does not fit this sheet
 
-            # Layouts do not depend on the quantity, so work them out once per size
-            layouts = []
-            for sheet in batch.candidate_sheets:
-                layout = self.simple_calculator.plan_layout(remaining[0], sheet, kerf_width, allow_rotation)
-                if layout is not None:
-                    layouts.append((sheet, layout))
+                    for leftover in leftovers:
+                        if reuse_offcuts:
+                            sheet_fill.fill(leftover)
+                        else:
+                            sheet_fill.offcuts.append(leftover)
+                    attempts.append((sheet_fill.result(sheet, len(placement_results) + 1), sheet_fill.taken))
 
-            while remaining and layouts:
-                attempts = [
-                    self.simple_calculator.place_on_sheet(
-                        remaining[:layout.capacity], layout, sheet, kerf_width,
-                        sheet_id=len(placement_results) + 1
-                    )
-                    for sheet, layout in layouts
-                ]
-                result = max(attempts, key=lambda attempt: sheet_choice_key(attempt, sheet_selection))
+                if not attempts:
+                    # Fits no candidate sheet
+                    unplaced_panels.extend(groups[main_size])
+                    groups[main_size] = []
+                    break
+
+                result, taken = max(attempts, key=lambda attempt: sheet_choice_key(attempt[0], sheet_selection))
                 placement_results.append(result)
-                remaining = remaining[len(result.panels):]
-
-            unplaced_panels.extend(remaining)
+                for size, count in taken.items():
+                    groups[size] = groups[size][count:]
 
         return ProcessingResult(
             batch=batch,
@@ -423,4 +609,3 @@ class MaterialBatchOptimizer:
             unplaced_panels=unplaced_panels,
             algorithm_used="SimpleMath"
         )
-

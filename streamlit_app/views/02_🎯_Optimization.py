@@ -44,7 +44,7 @@ ALGORITHM_LABELS = {
 }
 ALGORITHM_DESCRIPTIONS = {
     ALGORITHM_AUTO: 'サイズ別グリッドと棚方式の両方を計算し、未配置が少ない → 歩留まりが高い → 枚数が少ない方を採用します。',
-    ALGORITHM_GRID: '同じサイズのパネルをまとめ、1シートに1サイズをグリッド状に並べます。切断が単純で、同一サイズが多いときに向きます。',
+    ALGORITHM_GRID: '同じサイズのパネルをまとめ、シートにグリッド状に並べます。「残材を使う」がオンなら、余りに他のサイズを入れます。切断が単純で、同一サイズが多いときに向きます。',
     ALGORITHM_SHELF: '大きいパネルから順に行（棚）へ詰めます。1シートにサイズを混在させるので、端数や小物が多いときに向きます。',
 }
 SHEET_SELECTION_LABELS = {
@@ -247,6 +247,14 @@ def render_optimization_execution():
         )
         st.caption(ALGORITHM_DESCRIPTIONS[settings['algorithm']])
 
+        settings['reuse_offcuts'] = st.toggle(
+            "残材（端材）を他のパネルに使う",
+            value=settings['reuse_offcuts'],
+            help="サイズ別グリッドで並べたあとの余り（横の帯・先の残り・最終行の空き）に、他のサイズのパネルを入れます。"
+                 "棚方式は、もともと1シートにサイズを混在させます",
+            disabled=settings['algorithm'] == ALGORITHM_SHELF
+        )
+
     with col2:
         selections = list(SHEET_SELECTION_LABELS)
         settings['sheet_selection'] = st.selectbox(
@@ -333,7 +341,8 @@ def execute_optimization_with_monitoring():
             sheet_templates=st.session_state.sheet_templates,
             stock_sheets=get_stock_sheets(),
             algorithm=settings['algorithm'],
-            sheet_selection=settings['sheet_selection']
+            sheet_selection=settings['sheet_selection'],
+            reuse_offcuts=settings['reuse_offcuts']
         )
         
         # Update status

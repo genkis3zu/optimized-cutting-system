@@ -60,7 +60,10 @@ def initialize_session_state():
             'use_registered_stock': True,
             # 資材コード of registered materials left out of this optimization
             'excluded_stock_codes': [],
+            # 残材の再利用: fill what a sheet's grid leaves over with other panel sizes
+            'reuse_offcuts': True,
         }
+    st.session_state.optimization_settings.setdefault('reuse_offcuts', True)
 
     # Results storage
     if 'optimization_results' not in st.session_state:

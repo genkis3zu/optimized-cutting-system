@@ -112,7 +112,7 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
 
 Chosen on the Optimization page (`core/batch_optimizer.py`):
 
-- **grid** (サイズ別グリッド): each panel size on its own sheets, laid out as a grid
+- **grid** (サイズ別グリッド): each panel size laid out as a grid. With `reuse_offcuts` (残材の再利用, default on) what the grid leaves of a sheet — the strip beside it, the strip beyond it, the end of an incomplete last row — is filled with other sizes, each again as a grid in the corner of the free rectangle (`SheetFill`). Leftovers are always split by edge-to-edge cuts, so the sheet stays guillotine-cuttable
 - **shelf** (棚方式): mixed sizes in rows, largest first (guillotine-compatible)
 - **auto** (自動): runs both and keeps the result with fewer unplaced panels, then higher efficiency, then fewer sheets
 
@@ -120,7 +120,8 @@ Chosen on the Optimization page (`core/batch_optimizer.py`):
 
 - Stock sheets live in the `materials` table of `data/materials.db` (edited on the Materials page). Rows with `enabled = 1` are candidates.
 - A material batch is cut from the candidates whose material and thickness match the panels (names compared loosely: KW-90 = KW90). Without a match the sidebar's sheet template is used (default 1500×3100).
-- For every new sheet the optimizer tries each candidate and keeps the best one: least waste (歩留まり優先) or most panels (枚数優先).
+- For every new sheet the optimizer tries each candidate (including the offcut fill) and keeps the best one: least waste (歩留まり優先) or most panels (枚数優先).
+- `PlacedPanel.from_offcut` marks pieces cut from an offcut; `PlacementResult.offcuts` lists the unused rectangles (both sides ≥ 50mm) left on a sheet.
 - Orders name a colour (色), not a material. `material_aliases` in `data/materials.db` (edited on the Materials page, 色と材質の対応) maps a colour to the material it is cut from, e.g. KWN-20 → SE/E8. `processing.input_parser.resolve_material` applies it; the panel keeps the colour in `Panel.color` and `Panel.material` is the stock material.
 - Tests must not write to `data/materials.db`: the smoke tests run the app against a temporary copy.
 

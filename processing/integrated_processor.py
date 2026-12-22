@@ -54,12 +54,13 @@ class IntegratedProcessor:
         sheet_templates: Optional[Dict[str, SteelSheet]] = None,
         stock_sheets: Optional[List[SteelSheet]] = None,
         algorithm: str = ALGORITHM_AUTO,
-        sheet_selection: str = SHEET_SELECTION_YIELD
+        sheet_selection: str = SHEET_SELECTION_YIELD,
+        reuse_offcuts: bool = True
     ):
         self.db = MaterialDatabase(db_path)
         self.dimension_processor = DimensionProcessor(self.db)
         self.individual_processor = IndividualMaterialProcessor(
-            sheet_templates, stock_sheets, algorithm, sheet_selection
+            sheet_templates, stock_sheets, algorithm, sheet_selection, reuse_offcuts
         )
         self.logger = logging.getLogger(__name__)
         self.kerf_width = kerf_width

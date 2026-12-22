@@ -29,11 +29,11 @@ def panel(panel_id, width, height, quantity=1, material="SGCC", thickness=6.0, *
 
 
 def optimize(panels, kerf=0.0, sheet=None, algorithm=ALGORITHM_AUTO, candidates=None,
-             sheet_selection=SHEET_SELECTION_YIELD):
+             sheet_selection=SHEET_SELECTION_YIELD, reuse_offcuts=True):
     first = panels[0]
     batch = MaterialBatch(first.material, first.thickness, panels, sheet or SteelSheet(),
                           sheet_candidates=candidates or [])
-    return MaterialBatchOptimizer().optimize_batch(batch, kerf, algorithm, sheet_selection)
+    return MaterialBatchOptimizer().optimize_batch(batch, kerf, algorithm, sheet_selection, reuse_offcuts)
 
 
 def gap(a, b):
@@ -68,6 +68,28 @@ def assert_valid(result, panels, kerf=0.0):
             for b in sheet_result.panels[i + 1:]:
                 assert gap(a, b) >= kerf - TOLERANCE, f"{a.panel.id} and {b.panel.id} too close"
 
+        # Offcuts are free space: inside the sheet, clear of every panel and of each other
+        offcuts = [Offcut(*offcut) for offcut in sheet_result.offcuts]
+        for i, offcut in enumerate(offcuts):
+            assert offcut.x >= -TOLERANCE and offcut.y >= -TOLERANCE
+            assert offcut.x + offcut.actual_width <= sheet.width + TOLERANCE
+            assert offcut.y + offcut.actual_height <= sheet.height + TOLERANCE
+            assert min(offcut.actual_width, offcut.actual_height) >= 50 - TOLERANCE
+            for pp in sheet_result.panels:
+                assert gap(offcut, pp) >= kerf - TOLERANCE, f"offcut {offcut} overlaps {pp.panel.id}"
+            for other in offcuts[i + 1:]:
+                assert gap(offcut, other) >= -TOLERANCE, f"offcuts {offcut} and {other} overlap"
+
+
+class Offcut:
+    """Leftover rectangle with the attribute names gap() expects"""
+
+    def __init__(self, x, y, width, height):
+        self.x, self.y, self.actual_width, self.actual_height = x, y, width, height
+
+    def __repr__(self):
+        return f"({self.x:g},{self.y:g} {self.actual_width:g}x{self.actual_height:g})"
+
 
 def placed_count(result):
     return sum(len(sheet.panels) for sheet in result.placement_results)
@@ -98,7 +120,7 @@ class TestSingleSize:
     def test_kerf_is_left_between_panels(self):
         panels = [panel("k", 750, 775, 8)]
         assert [len(s.panels) for s in optimize(panels, kerf=0.0).placement_results] == [8]
-        with_kerf = optimize(panels, kerf=3.0, algorithm=ALGORITHM_GRID)
+        with_kerf = optimize(panels, kerf=3.0, algorithm=ALGORITHM_GRID, reuse_offcuts=False)
         assert_valid(with_kerf, panels, kerf=3.0)
         assert [len(s.panels) for s in with_kerf.placement_results] == [3, 3, 2]
 
@@ -237,7 +259,7 @@ class TestAlgorithmChoice:
 
     def test_grid_keeps_one_size_per_sheet(self):
         panels = [panel("a", 900, 700, 5), panel("b", 600, 400, 7)]
-        result = optimize(panels, algorithm=ALGORITHM_GRID)
+        result = optimize(panels, algorithm=ALGORITHM_GRID, reuse_offcuts=False)
         for sheet in result.placement_results:
             assert len({(pp.panel.cutting_width, pp.panel.cutting_height) for pp in sheet.panels}) == 1
 
@@ -303,14 +325,17 @@ class TestStockSheetSelection:
     @pytest.mark.parametrize("seed", range(10))
     @pytest.mark.parametrize("algorithm", ALGORITHMS)
     @pytest.mark.parametrize("sheet_selection", [SHEET_SELECTION_YIELD, SHEET_SELECTION_FEWEST])
-    def test_random_batches_on_stock_sheets_keep_the_invariants(self, seed, algorithm, sheet_selection):
+    @pytest.mark.parametrize("reuse_offcuts", [True, False])
+    def test_random_batches_on_stock_sheets_keep_the_invariants(self, seed, algorithm, sheet_selection,
+                                                                reuse_offcuts):
         rng = random.Random(seed)
         panels = [kw90(f"p{i}", rng.choice([428, 589, 634, 825.5, 918, 963, 968, 1056, 1263]),
                        rng.choice([362, 407, 492, 517, 612]), rng.randint(1, 20))
                   for i in range(rng.randint(2, 10))]
-        result = optimize(panels, kerf=0.0, algorithm=algorithm, candidates=KW90_STOCK,
-                          sheet_selection=sheet_selection)
-        assert_valid(result, panels)
+        kerf = rng.choice([0.0, 3.0])
+        result = optimize(panels, kerf=kerf, algorithm=algorithm, candidates=KW90_STOCK,
+                          sheet_selection=sheet_selection, reuse_offcuts=reuse_offcuts)
+        assert_valid(result, panels, kerf=kerf)
         assert result.unplaced_panels == []
         assert {s.sheet.name for s in result.placement_results} <= {s.name for s in KW90_STOCK}
 
@@ -329,3 +354,68 @@ class TestStockMatching:
         by_material = {r.batch.material_type: r for r in result.processing_results}
         assert used_sheets(by_material["KW90"]) == {"KW90 0.5X968X612": 3}
         assert {(s.sheet.width, s.sheet.height) for s in by_material["SGCC"].placement_results} == {(1500, 3100)}
+
+
+class TestOffcutReuse:
+    """Other panel sizes go into what a sheet's grid leaves over (残材の再利用)."""
+
+    LONG_SHEET = [stock(1268, 2062)]
+
+    def test_small_panels_are_cut_from_the_leftover_of_a_sheet(self):
+        """From the production sample: 2 x 1268x612 on a 1268x2062 sheet, and 2 x 589x612
+        (marked 残材/多数子 there) from what that sheet leaves."""
+        panels = [kw90("large", 1268, 612, 2), kw90("small", 589, 612, 2)]
+        result = optimize(panels, algorithm=ALGORITHM_GRID, candidates=self.LONG_SHEET)
+        assert_valid(result, panels)
+        assert len(result.placement_results) == 1
+        from_offcut = {pp.panel.id: pp.from_offcut for pp in result.placement_results[0].panels}
+        assert from_offcut == {"large_1": False, "large_2": False, "small_1": True, "small_2": True}
+
+    def test_without_reuse_each_size_gets_its_own_sheet(self):
+        panels = [kw90("large", 1268, 612, 2), kw90("small", 589, 612, 2)]
+        result = optimize(panels, algorithm=ALGORITHM_GRID, candidates=self.LONG_SHEET, reuse_offcuts=False)
+        assert_valid(result, panels)
+        assert len(result.placement_results) == 2
+        assert not any(pp.from_offcut for s in result.placement_results for pp in s.panels)
+
+    def test_unused_leftover_is_reported(self):
+        panels = [kw90("large", 1268, 612, 2)]
+        result = optimize(panels, algorithm=ALGORITHM_GRID, candidates=self.LONG_SHEET)
+        assert result.placement_results[0].offcuts == [(0.0, 1224.0, 1268, 838.0)]
+
+    def test_leftover_beside_and_beyond_the_grid(self):
+        panels = [panel("main", 968, 712, 4), panel("side", 500, 1000, 3), panel("end", 700, 240, 1)]
+        result = optimize(panels, algorithm=ALGORITHM_GRID)
+        assert_valid(result, panels)
+        assert len(result.placement_results) == 1
+        placed = {pp.panel.id: (pp.x, pp.y, pp.from_offcut) for pp in result.placement_results[0].panels}
+        assert placed["side_1"] == (968.0, 0.0, True)      # strip beside the 968-wide stack
+        assert placed["end"] == (0.0, 2848.0, True)        # strip beyond the four rows
+
+    def test_kerf_is_kept_around_reused_leftovers(self):
+        panels = [panel("main", 968, 712, 4), panel("side", 500, 1000, 3), panel("end", 700, 240, 2)]
+        result = optimize(panels, kerf=3.0, algorithm=ALGORITHM_GRID)
+        assert_valid(result, panels, kerf=3.0)
+        assert result.unplaced_panels == []
+
+    def test_reuse_never_needs_more_sheets(self):
+        rng = random.Random(7)
+        for _ in range(20):
+            panels = [kw90(f"p{i}", rng.choice([428, 589, 634, 825.5, 918, 963, 968, 1056, 1263]),
+                           rng.choice([362, 407, 492, 517, 612]), rng.randint(1, 20))
+                      for i in range(rng.randint(2, 10))]
+            with_reuse = optimize(panels, algorithm=ALGORITHM_GRID, candidates=KW90_STOCK,
+                                  sheet_selection=SHEET_SELECTION_FEWEST)
+            without = optimize(panels, algorithm=ALGORITHM_GRID, candidates=KW90_STOCK,
+                               sheet_selection=SHEET_SELECTION_FEWEST, reuse_offcuts=False)
+            assert len(with_reuse.placement_results) <= len(without.placement_results)
+
+    def test_single_size_batch_is_unchanged(self):
+        result = optimize([panel("demo", 968, 712, 12)], algorithm=ALGORITHM_GRID)
+        assert [len(s.panels) for s in result.placement_results] == [4, 4, 4]
+
+    def test_shelf_reports_its_leftovers_too(self):
+        panels = [kw90("a", 968, 612, 2)]
+        result = optimize(panels, algorithm=ALGORITHM_SHELF, candidates=[stock(968, 2062)])
+        assert_valid(result, panels)
+        assert result.placement_results[0].offcuts == [(0.0, 1224.0, 968, 838.0)]

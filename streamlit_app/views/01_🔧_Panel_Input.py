@@ -525,7 +525,8 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
             sheet_templates=st.session_state.sheet_templates,
             stock_sheets=get_stock_sheets(),
             algorithm=settings['algorithm'],
-            sheet_selection=settings['sheet_selection']
+            sheet_selection=settings['sheet_selection'],
+            reuse_offcuts=settings['reuse_offcuts']
         )
 
         # Convert to DimensionInput format

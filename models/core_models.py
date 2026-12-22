@@ -125,6 +125,8 @@ class PlacedPanel:
     x: float  # Bottom-left x coordinate
     y: float  # Bottom-left y coordinate
     rotated: bool = False
+    # 残材取り: placed in what another panel size left over on the sheet
+    from_offcut: bool = False
 
     @property
     def actual_width(self) -> float:
@@ -164,6 +166,8 @@ class PlacementResult:
     algorithm: str = ""
     processing_time: float = 0.0  # seconds
     timestamp: datetime = field(default_factory=datetime.now)
+    # 未使用の残材: unused rectangles (x, y, width, height) left on the sheet, large enough to keep
+    offcuts: List[Tuple[float, float, float, float]] = field(default_factory=list)
 
     def __post_init__(self):
         """Calculate derived metrics"""

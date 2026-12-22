@@ -60,7 +60,8 @@ class IndividualMaterialProcessor:
         sheet_templates: Optional[Dict[str, SteelSheet]] = None,
         stock_sheets: Optional[List[SteelSheet]] = None,
         algorithm: str = ALGORITHM_AUTO,
-        sheet_selection: str = SHEET_SELECTION_YIELD
+        sheet_selection: str = SHEET_SELECTION_YIELD,
+        reuse_offcuts: bool = True
     ):
         """
         Args:
@@ -69,12 +70,14 @@ class IndividualMaterialProcessor:
                 material and thickness match
             algorithm: placement algorithm (see core.batch_optimizer)
             sheet_selection: how the next sheet is picked among matching stock sheets
+            reuse_offcuts: fill what a sheet's grid leaves over with other panel sizes (残材の再利用)
         """
         self.batch_optimizer = MaterialBatchOptimizer()
         self.logger = logging.getLogger(__name__)
         self.stock_sheets = list(stock_sheets or [])
         self.algorithm = algorithm
         self.sheet_selection = sheet_selection
+        self.reuse_offcuts = reuse_offcuts
         
         # Default sheet templates by material type
         self.sheet_templates = sheet_templates or {
@@ -141,7 +144,9 @@ class IndividualMaterialProcessor:
         self.logger.info(f"  Panels: {len(group.panels)} types, {group.total_panels} total")
         self.logger.info(f"  Algorithm: {self.algorithm}, candidate sheets: {len(batch.candidate_sheets)}")
         
-        result = self.batch_optimizer.optimize_batch(batch, kerf_width, self.algorithm, self.sheet_selection)
+        result = self.batch_optimizer.optimize_batch(
+            batch, kerf_width, self.algorithm, self.sheet_selection, self.reuse_offcuts
+        )
         
         self.logger.info(f"  Result: {result.efficiency:.1%} efficiency, "
                         f"{len(result.placement_results)} sheets, "
