@@ -95,19 +95,126 @@ def main():
     result = st.session_state.optimization_results
     
     # Main content tabs
-    tab1, tab2, tab3, tab4 = st.tabs(["📈 概要", "📐 切断レイアウト", "📊 分析", "📄 エクスポート"])
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 概要", "📋 板取り表", "📐 切断レイアウト", "📊 分析", "📄 エクスポート"])
     
     with tab1:
         render_results_overview(result)
     
     with tab2:
-        render_cutting_plans(result)
+        render_cutting_tables(result)
     
     with tab3:
-        render_analytics(result)
+        render_cutting_plans(result)
     
     with tab4:
+        render_analytics(result)
+    
+    with tab5:
         render_export_options(result)
+
+def build_material_usage_table(result: BatchOptimizationResult) -> pd.DataFrame:
+    """Sheets used, one row per kind of sheet (使用材料の集計)"""
+    usage = {}
+    for batch_result in result.processing_results:
+        for placement in batch_result.placement_results:
+            sheet = placement.sheet
+            key = (batch_result.batch.material_type, batch_result.batch.thickness,
+                   sheet.display_name, sheet.material_code, sheet.width, sheet.height)
+            entry = usage.setdefault(key, {'sheets': 0, 'panels': 0, 'used_area': 0.0})
+            entry['sheets'] += 1
+            entry['panels'] += len(placement.panels)
+            entry['used_area'] += sum(p.actual_width * p.actual_height for p in placement.panels)
+
+    return pd.DataFrame([{
+        '材質': material,
+        '板厚(mm)': thickness,
+        '鋼板サイズ': name,
+        '資材コード': code or '（テンプレート）',
+        '使用枚数': entry['sheets'],
+        'パネル数': entry['panels'],
+        '素材総面積(m²)': round(entry['sheets'] * width * height / 1_000_000, 3),
+        '製品総面積(m²)': round(entry['used_area'] / 1_000_000, 3),
+        '歩留まり率': f"{entry['used_area'] / (entry['sheets'] * width * height):.0%}",
+    } for (material, thickness, name, code, width, height), entry in usage.items()])
+
+def build_panel_table(result: BatchOptimizationResult) -> pd.DataFrame:
+    """Where each registered panel row is cut from (パネル別の板取り)"""
+    rows = []
+    for batch_result in result.processing_results:
+        # Placed pieces are named after their panel row: "ID" or "ID_1", "ID_2", ...
+        placed_on = {}
+        for placement in batch_result.placement_results:
+            for placed in placement.panels:
+                placed_on.setdefault(placed.panel.id, []).append(placement)
+
+        for panel in batch_result.batch.panels:
+            piece_ids = [panel.id] if panel.quantity == 1 else [f"{panel.id}_{i+1}" for i in range(panel.quantity)]
+            sheets = {}
+            placed_count = 0
+            for piece_id in piece_ids:
+                for placement in placed_on.get(piece_id, [])[:1]:
+                    placed_count += 1
+                    name = placement.sheet.display_name
+                    sheets.setdefault(name, set()).add(placement.sheet_id)
+
+            rows.append({
+                'パネルID': panel.id,
+                'PIコード': panel.pi_code,
+                'W寸法': panel.width,
+                'H寸法': panel.height,
+                '数量': panel.quantity,
+                '材質': panel.material,
+                '板厚(mm)': panel.thickness,
+                '展開W': panel.cutting_width,
+                '展開H': panel.cutting_height,
+                '鋼板サイズ': '、'.join(f"{name} ×{len(ids)}" for name, ids in sheets.items()),
+                '配置数': placed_count,
+                '未配置数': panel.quantity - placed_count,
+            })
+    return pd.DataFrame(rows)
+
+def build_sheet_table(result: BatchOptimizationResult) -> pd.DataFrame:
+    """One row per sheet to cut (シート別の明細)"""
+    rows = []
+    for batch_result in result.processing_results:
+        for placement in batch_result.placement_results:
+            counts = {}
+            for placed in placement.panels:
+                size = f"{placed.panel.cutting_width:g}×{placed.panel.cutting_height:g}"
+                counts[size] = counts.get(size, 0) + 1
+            rows.append({
+                '材質': batch_result.batch.material_type,
+                '板厚(mm)': batch_result.batch.thickness,
+                'シート': placement.sheet_id,
+                '鋼板サイズ': placement.sheet.display_name,
+                '資材コード': placement.sheet.material_code or '（テンプレート）',
+                'パネル数': len(placement.panels),
+                '取り内訳（展開寸法×枚数）': '、'.join(f"{size} ×{count}" for size, count in counts.items()),
+                '歩留まり率': f"{placement.efficiency:.0%}",
+            })
+    return pd.DataFrame(rows)
+
+def render_cutting_tables(result: BatchOptimizationResult):
+    """Render the results as tables (使用材料・パネル別・シート別)"""
+    st.markdown("### 📋 板取り表")
+
+    tables = [
+        ("使用材料の集計", "どの材料を何枚使うか", build_material_usage_table(result), "material_usage"),
+        ("パネル別の板取り", "各パネルをどの材料から取るか", build_panel_table(result), "panel_cutting"),
+        ("シート別の明細", "切断するシート1枚ごとの内容", build_sheet_table(result), "sheet_detail"),
+    ]
+
+    for title, description, table, file_stem in tables:
+        st.markdown(f"#### {title}")
+        st.caption(description)
+        st.dataframe(table, hide_index=True, use_container_width=True)
+        st.download_button(
+            f"📁 「{title}」をCSVで保存",
+            data=table.to_csv(index=False).encode('utf-8-sig'),  # BOM so Excel reads the Japanese headers
+            file_name=f"{file_stem}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+            mime="text/csv",
+            key=f"download_{file_stem}"
+        )
 
 def render_results_overview(result: BatchOptimizationResult):
     """Render results overview"""
@@ -188,23 +295,28 @@ def render_cutting_plans(result: BatchOptimizationResult):
     """Render interactive cutting plan visualizations"""
     st.markdown("### 📐 切断レイアウト")
     
-    # Material selector
-    materials = [r.batch.material_type for r in result.processing_results]
-    selected_material = st.selectbox(
+    # Material selector (one entry per 材質 × 板厚 batch)
+    batches = result.processing_results
+    batch_labels = [f"{r.batch.material_type} {r.batch.thickness:g}mm" for r in batches]
+    selected_batch_idx = st.selectbox(
         "表示する材質",
-        options=materials,
+        options=range(len(batches)),
+        format_func=lambda x: batch_labels[x],
         help="切断レイアウトを表示する材質を選択します"
     )
     
     # Get selected batch result
-    batch_result = next(r for r in result.processing_results if r.batch.material_type == selected_material)
+    batch_result = batches[selected_batch_idx]
     
     if not batch_result.placement_results:
-        st.info(f"{selected_material} の切断レイアウトはありません")
+        st.info(f"{batch_labels[selected_batch_idx]} の切断レイアウトはありません")
         return
     
     # Sheet selector
-    sheet_options = [f"シート {i+1}" for i in range(len(batch_result.placement_results))]
+    sheet_options = [
+        f"シート {i+1}: {placement.sheet.display_name}（{len(placement.panels)} 枚・{placement.efficiency:.0%}）"
+        for i, placement in enumerate(batch_result.placement_results)
+    ]
     selected_sheet_idx = st.selectbox(
         "表示するシート",
         options=range(len(sheet_options)),
@@ -306,8 +418,8 @@ def create_cutting_plan_visualization(placement: PlacementResult):
     # Update layout
     fig.update_layout(
         title=(
-            f"シート {placement.sheet_id} - {placement.sheet.material} "
-            f"({placement.sheet.width}×{placement.sheet.height}mm)"
+            f"シート {placement.sheet_id} - {placement.sheet.display_name} "
+            f"({placement.sheet.width:g}×{placement.sheet.height:g}mm)"
             f"<br><sup>効率: {placement.efficiency:.1%} | アルゴリズム: {placement.algorithm}</sup>"
         ),
         xaxis_title="幅 (mm)",

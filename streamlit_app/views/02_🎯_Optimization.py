@@ -9,7 +9,8 @@ import streamlit as st
 import time
 import sys
 from pathlib import Path
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Tuple
+import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 
@@ -19,20 +20,39 @@ sys.path.insert(0, str(project_root))
 
 from models.core_models import Panel, SteelSheet
 from models.batch_models import BatchOptimizationResult, ProcessingResult
-from processing.phase1_individual import IndividualMaterialProcessor
+from processing.phase1_individual import IndividualMaterialProcessor, matching_stock_sheets
+from core.batch_optimizer import (
+    ALGORITHM_AUTO, ALGORITHM_GRID, ALGORITHM_SHELF,
+    SHEET_SELECTION_YIELD, SHEET_SELECTION_FEWEST,
+)
 from utils.session_manager import (
-    initialize_session_state, 
-    get_material_summary,
+    initialize_session_state,
+    get_material_database,
     get_optimization_constraints,
-    save_optimization_results
+    get_stock_sheets,
+    save_optimization_results,
+    stock_sheet_from_material
 )
 from components.sidebar import render_sidebar
 
-# Display labels for OptimizationType values
-STRATEGY_LABELS = {
-    'simple_math': '数式計算 (SimpleMath)',
-    'complex_algorithm': '複合アルゴリズム (ComplexAlgorithm)',
-    'hybrid': 'ハイブリッド'
+# Display text for the optimizer's options
+ALGORITHM_LABELS = {
+    ALGORITHM_AUTO: '自動（両方を計算して良い方を採用）',
+    ALGORITHM_GRID: 'サイズ別グリッド',
+    ALGORITHM_SHELF: '棚方式（サイズ混在）',
+}
+ALGORITHM_DESCRIPTIONS = {
+    ALGORITHM_AUTO: 'サイズ別グリッドと棚方式の両方を計算し、未配置が少ない → 歩留まりが高い → 枚数が少ない方を採用します。',
+    ALGORITHM_GRID: '同じサイズのパネルをまとめ、1シートに1サイズをグリッド状に並べます。切断が単純で、同一サイズが多いときに向きます。',
+    ALGORITHM_SHELF: '大きいパネルから順に行（棚）へ詰めます。1シートにサイズを混在させるので、端数や小物が多いときに向きます。',
+}
+SHEET_SELECTION_LABELS = {
+    SHEET_SELECTION_YIELD: '歩留まり優先',
+    SHEET_SELECTION_FEWEST: '枚数優先',
+}
+SHEET_SELECTION_DESCRIPTIONS = {
+    SHEET_SELECTION_YIELD: 'シートごとに、端材が最も少なくなる母材を選びます。短い母材を多く使うことがあります。',
+    SHEET_SELECTION_FEWEST: 'シートごとに、最も多くのパネルが取れる母材を選びます。使用枚数（切断回数）を抑えます。',
 }
 
 # Page configuration
@@ -101,10 +121,10 @@ def main():
         return
     
     # Main content tabs
-    tab1, tab2, tab3 = st.tabs(["🔍 事前分析", "🚀 最適化実行", "📈 リアルタイムモニター"])
+    tab1, tab2, tab3 = st.tabs(["📦 材料の選定", "🚀 最適化実行", "📈 リアルタイムモニター"])
     
     with tab1:
-        render_pre_analysis()
+        render_material_selection()
     
     with tab2:
         render_optimization_execution()
@@ -112,96 +132,87 @@ def main():
     with tab3:
         render_monitoring()
 
-def render_pre_analysis():
-    """Render pre-optimization analysis"""
-    st.markdown("### 🔍 最適化前の分析")
-    
-    summary = get_material_summary()
-    
-    # Overall statistics
-    col1, col2, col3, col4 = st.columns(4)
-    
-    total_panels = len(st.session_state.panels)
-    total_quantity = sum(p.quantity for p in st.session_state.panels)
-    total_area = sum(p.cutting_area * p.quantity for p in st.session_state.panels) / 1_000_000
-    material_count = len(summary)
-    
-    with col1:
-        st.metric("パネル種類数", total_panels)
-    with col2:
-        st.metric("総枚数", total_quantity)
-    with col3:
-        st.metric("総面積", f"{total_area:.1f} m²")
-    with col4:
-        st.metric("材質数", material_count)
-    
-    # Strategy prediction for each material
-    st.markdown("#### 🧠 材質別の最適化方式（予測）")
-    
-    processor = IndividualMaterialProcessor()
-    
-    for material, data in summary.items():
-        with st.expander(f"📐 {material} - 方式の分析", expanded=True):
-            material_panels = [p for p in st.session_state.panels if p.material == material]
-            
-            col1, col2 = st.columns([2, 1])
-            
-            with col1:
-                # Analyze each panel type for this material
-                strategy_breakdown = {}
-                
-                for panel in material_panels:
-                    # Create a single-panel batch to test strategy
-                    from models.batch_models import MaterialBatch
-                    test_batch = MaterialBatch(
-                        material_type=material,
-                        thickness=panel.thickness,
-                        panels=[panel],
-                        sheet_template=get_sheet_template(material, panel.thickness)
-                    )
-                    
-                    strategy = test_batch.determine_optimization_type()
-                    strategy_key = strategy.value
-                    
-                    if strategy_key not in strategy_breakdown:
-                        strategy_breakdown[strategy_key] = []
-                    
-                    strategy_breakdown[strategy_key].append({
-                        'panel': panel,
-                        'reason': get_strategy_reason(panel, test_batch.sheet_template)
-                    })
-                
-                # Display strategy breakdown
-                for strategy, panel_list in strategy_breakdown.items():
-                    strategy_label = STRATEGY_LABELS.get(strategy, strategy.replace('_', ' ').title())
-                    st.markdown(f"**{strategy_label}**: パネル {len(panel_list)} 種類")
-                    
-                    for item in panel_list:
-                        panel = item['panel']
-                        reason = item['reason']
-                        st.text(f"  • {panel.id} ({panel.cutting_width}×{panel.cutting_height}mm) - {reason}")
-            
-            with col2:
-                # Expected performance metrics
-                if len(material_panels) == 1 and material_panels[0].quantity >= 4:
-                    # Show expected results for single-panel cases
-                    panel = material_panels[0]
-                    sheet = get_sheet_template(material, panel.thickness)
-                    
-                    if sheet:
-                        # Calculate expected panels per sheet
-                        kerf = get_optimization_constraints().kerf_width
-                        panels_w = int((sheet.width + kerf) // (panel.cutting_width + kerf))
-                        panels_h = int((sheet.height + kerf) // (panel.cutting_height + kerf))
-                        panels_per_sheet = panels_w * panels_h
-                        
-                        expected_efficiency = (panel.cutting_area * panels_per_sheet) / sheet.area
-                        
-                        st.metric("予想枚数/シート", f"{panels_per_sheet} 枚")
-                        st.metric("予想効率", f"{expected_efficiency:.1%}")
-                        
-                        if panels_per_sheet == 4 and panel.cutting_width == 968 and panel.cutting_height == 712:
-                            st.success("🎯 968×712 のケースを検出しました")
+def panel_groups() -> Dict[Tuple[str, float], List[Panel]]:
+    """Registered panels grouped the way the optimizer batches them (材質 × 板厚)"""
+    groups: Dict[Tuple[str, float], List[Panel]] = {}
+    for panel in st.session_state.panels:
+        groups.setdefault((panel.material, panel.thickness), []).append(panel)
+    return groups
+
+def render_material_selection():
+    """Choose which registered materials each material batch is cut from"""
+    st.markdown("### 📦 材料の選定")
+
+    settings = st.session_state.optimization_settings
+
+    settings['use_registered_stock'] = st.toggle(
+        "登録材料（材料管理の表）から板取りする",
+        value=settings['use_registered_stock'],
+        help="オフにすると、すべての材質をサイドバーのシートテンプレート（固定サイズ）で計算します"
+    )
+
+    if not settings['use_registered_stock']:
+        st.info("登録材料は使わず、サイドバーのシートテンプレート（既定 1500×3100mm）で計算します。")
+        return
+
+    st.caption(
+        "材質・板厚が一致する登録材料が母材の候補になります。使わない材料は「使用」のチェックを外してください。"
+        "候補の追加・変更は「材料管理」ページで行います。"
+    )
+
+    enabled_materials = get_material_database().get_enabled_materials()
+    by_code = {material.material_code: material for material in enabled_materials}
+    enabled_sheets = [stock_sheet_from_material(material) for material in enabled_materials]
+    excluded = set(settings['excluded_stock_codes'])
+
+    for (material, thickness), panels in panel_groups().items():
+        candidates = [
+            by_code[sheet.material_code]
+            for sheet in matching_stock_sheets(enabled_sheets, material, thickness)
+        ]
+        total_quantity = sum(panel.quantity for panel in panels)
+        title = f"{material} {thickness:g}mm — パネル {len(panels)} 種類・{total_quantity} 枚 / 候補 {len(candidates)} 件"
+
+        with st.expander(title, expanded=True):
+            if not candidates:
+                template = get_sheet_template(material, thickness)
+                st.warning(
+                    f"⚠️ {material} {thickness:g}mm に一致する登録材料がありません。"
+                    f"シートテンプレート（{template.width:g}×{template.height:g}mm）で計算します。"
+                    "登録材料を使う場合は、パネルの材質名を材料表に合わせるか、材料管理で材料を追加してください。"
+                )
+                continue
+
+            codes = [candidate.material_code for candidate in candidates]
+            edited = st.data_editor(
+                pd.DataFrame([{
+                    '使用': candidate.material_code not in excluded,
+                    '資材コード': candidate.material_code,
+                    '仕様名': candidate.spec_name,
+                    '幅(mm)': candidate.width,
+                    '高さ(mm)': candidate.height,
+                } for candidate in candidates]),
+                key=f"stock_select_{material}_{thickness}",
+                disabled=['資材コード', '仕様名', '幅(mm)', '高さ(mm)'],
+                column_config={'使用': st.column_config.CheckboxColumn('使用', help="チェックを外すと、この材料は今回の板取りに使いません")},
+                hide_index=True,
+                use_container_width=True
+            )
+            selected = set(edited.loc[edited['使用'].astype(bool), '資材コード'])
+            # Remember what was left out, also after leaving this page
+            excluded = (excluded - set(codes)) | (set(codes) - selected)
+
+            if not selected:
+                template = get_sheet_template(material, thickness)
+                st.warning(
+                    f"⚠️ 材料が選択されていません。シートテンプレート"
+                    f"（{template.width:g}×{template.height:g}mm）で計算します。"
+                )
+
+    if sorted(excluded) != settings['excluded_stock_codes']:
+        # Redraw the tables from the stored choice, so the next edit starts from it
+        settings['excluded_stock_codes'] = sorted(excluded)
+        st.rerun()
 
 def get_sheet_template(material: str, thickness: float) -> SteelSheet:
     """Sheet template for a material, falling back to the standard sheet the optimizer uses"""
@@ -210,99 +221,80 @@ def get_sheet_template(material: str, thickness: float) -> SteelSheet:
         template = SteelSheet(material=material, thickness=thickness)
     return template
 
-def get_strategy_reason(panel: Panel, sheet) -> str:
-    """Get human-readable reason for strategy selection"""
-    cutting_w = panel.cutting_width
-    cutting_h = panel.cutting_height
-    
-    if not sheet:
-        return "シートテンプレートなし"
-    
-    sheet_w = sheet.width
-    sheet_h = sheet.height
-    
-    # Check conditions in order
-    if abs(cutting_w - sheet_w) < 1.0:
-        return "パネル幅がシート幅と一致"
-    
-    if abs(cutting_w * 2 - sheet_w) < 1.0:
-        return "幅方向に2枚がちょうど収まる"
-    
-    if abs(cutting_w * 3 - sheet_w) < 1.0:
-        return "幅方向に3枚がちょうど収まる"
-    
-    panels_w = int(sheet_w // cutting_w)
-    panels_h = int(sheet_h // cutting_h)
-    
-    if panels_w >= 1 and panels_h >= 1:
-        return f"単純グリッド: {panels_w}×{panels_h} 枚"
-    
-    return "複雑な配置計算が必要"
-
 def render_optimization_execution():
     """Render optimization execution interface"""
     st.markdown("### 🚀 最適化の実行")
-    
-    # Optimization settings
-    with st.container():
-        st.markdown('<div class="batch-preview">', unsafe_allow_html=True)
-        st.markdown("#### ⚙️ 最適化設定")
-        
-        constraints = get_optimization_constraints()
-        
-        col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            st.metric("切断代 (Kerf)", f"{constraints.kerf_width} mm")
-            st.metric("安全マージン", f"{constraints.safety_margin} mm")
-        
-        with col2:
-            st.metric("最低効率", f"{constraints.min_efficiency_threshold:.0%}")
-            st.metric("最大処理時間", f"{constraints.max_processing_time} 秒")
-        
-        with col3:
-            st.metric("材質の混在", "🚫 無効")
-            st.metric("処理方式", "材質別処理")
-        
-        st.markdown('</div>', unsafe_allow_html=True)
-    
+
+    settings = st.session_state.optimization_settings
+    constraints = get_optimization_constraints()
+
+    st.markdown("#### ⚙️ 最適化設定")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        algorithms = list(ALGORITHM_LABELS)
+        settings['algorithm'] = st.selectbox(
+            "アルゴリズム",
+            options=algorithms,
+            index=algorithms.index(settings['algorithm']),
+            format_func=lambda algorithm: ALGORITHM_LABELS[algorithm],
+            help="パネルをシートに並べる方法です"
+        )
+        st.caption(ALGORITHM_DESCRIPTIONS[settings['algorithm']])
+
+    with col2:
+        selections = list(SHEET_SELECTION_LABELS)
+        settings['sheet_selection'] = st.selectbox(
+            "母材の選び方",
+            options=selections,
+            index=selections.index(settings['sheet_selection']),
+            format_func=lambda selection: SHEET_SELECTION_LABELS[selection],
+            help="母材の候補が複数あるとき、次に使うシートをどう選ぶかです",
+            disabled=not settings['use_registered_stock']
+        )
+        st.caption(SHEET_SELECTION_DESCRIPTIONS[settings['sheet_selection']])
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("切断代 (Kerf)", f"{constraints.kerf_width} mm", help="サイドバーで変更できます")
+    with col2:
+        st.metric("母材", "登録材料" if settings['use_registered_stock'] else "シートテンプレート")
+    with col3:
+        st.metric("材質の混在", "🚫 なし（材質別に処理）")
+
     # Material batch preview
-    summary = get_material_summary()
-    
     st.markdown("#### 📦 処理対象の材質バッチ")
-    
-    for material, data in summary.items():
-        with st.container():
-            st.markdown('<div class="batch-preview">', unsafe_allow_html=True)
-            
-            col1, col2, col3, col4 = st.columns(4)
-            
-            with col1:
-                st.markdown(f"**{material}**")
-                st.text(f"板厚 {data['thickness']}mm")
-            
-            with col2:
-                st.metric("パネル種類数", data['panel_count'])
-            
-            with col3:
-                st.metric("総枚数", data['total_quantity'])
-            
-            with col4:
-                st.metric("総面積", f"{data['total_area']/1_000_000:.1f} m²")
-            
-            st.markdown('</div>', unsafe_allow_html=True)
-    
+
+    stock_sheets = get_stock_sheets()
+    st.dataframe(
+        pd.DataFrame([{
+            '材質': material,
+            '板厚(mm)': thickness,
+            'パネル種類数': len(panels),
+            '総枚数': sum(panel.quantity for panel in panels),
+            '総面積(m²)': round(sum(panel.cutting_area * panel.quantity for panel in panels) / 1_000_000, 2),
+            '母材候補': (
+                f"登録材料 {len(matching_stock_sheets(stock_sheets, material, thickness))} 件"
+                if matching_stock_sheets(stock_sheets, material, thickness)
+                else f"テンプレート {get_sheet_template(material, thickness).width:g}×{get_sheet_template(material, thickness).height:g}"
+            ),
+        } for (material, thickness), panels in panel_groups().items()]),
+        hide_index=True,
+        use_container_width=True
+    )
+
     # Execute button
     st.markdown("---")
-    
+
     col1, col2, col3 = st.columns([2, 1, 2])
-    
+
     with col2:
-        if st.button("🚀 最適化を開始", 
-                    type="primary", 
+        if st.button("🚀 最適化を開始",
+                    type="primary",
                     use_container_width=True,
                     help="材質ごとの個別処理を開始します"):
-            
+
             # Store execution flag in session state
             st.session_state.optimization_running = True
             st.session_state.optimization_start_time = time.time()
@@ -332,7 +324,13 @@ def execute_optimization_with_monitoring():
     
     try:
         constraints = get_optimization_constraints()
-        processor = IndividualMaterialProcessor(sheet_templates=st.session_state.sheet_templates)
+        settings = st.session_state.optimization_settings
+        processor = IndividualMaterialProcessor(
+            sheet_templates=st.session_state.sheet_templates,
+            stock_sheets=get_stock_sheets(),
+            algorithm=settings['algorithm'],
+            sheet_selection=settings['sheet_selection']
+        )
         
         # Update status
         status_placeholder.info("🔄 最適化を開始しています...")

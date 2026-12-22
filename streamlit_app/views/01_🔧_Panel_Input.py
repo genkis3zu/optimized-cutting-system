@@ -28,6 +28,7 @@ from utils.session_manager import (
     get_cached_material_options,
     get_cached_thickness_options,
     get_optimization_constraints,
+    get_stock_sheets,
     save_optimization_results
 )
 from components.sidebar import render_sidebar
@@ -505,10 +506,14 @@ def parse_text_file(content: str, format_type: str) -> ParseResult:
 def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
     """Execute optimization directly from file data"""
     try:
-        # Same settings as the Optimization page: the sidebar's kerf and sheet templates
+        # Same settings as the Optimization page: kerf, sheet templates, registered materials, algorithm
+        settings = st.session_state.optimization_settings
         processor = IntegratedProcessor(
             kerf_width=get_optimization_constraints().kerf_width,
-            sheet_templates=st.session_state.sheet_templates
+            sheet_templates=st.session_state.sheet_templates,
+            stock_sheets=get_stock_sheets(),
+            algorithm=settings['algorithm'],
+            sheet_selection=settings['sheet_selection']
         )
 
         # Convert to DimensionInput format

@@ -18,7 +18,8 @@ sys.path.insert(0, str(project_root))
 
 from models.core_models import Panel, SteelSheet, OptimizationConstraints
 from models.batch_models import BatchOptimizationResult
-from models.database_models import MaterialDatabase
+from models.database_models import MaterialData, MaterialDatabase
+from core.batch_optimizer import ALGORITHM_AUTO, SHEET_SELECTION_YIELD
 
 def initialize_session_state():
     """
@@ -50,6 +51,16 @@ def initialize_session_state():
             max_processing_time=60.0
         )
     
+    # Algorithm and stock sheet choices made on the Optimization page
+    if 'optimization_settings' not in st.session_state:
+        st.session_state.optimization_settings = {
+            'algorithm': ALGORITHM_AUTO,
+            'sheet_selection': SHEET_SELECTION_YIELD,
+            'use_registered_stock': True,
+            # 資材コード of registered materials left out of this optimization
+            'excluded_stock_codes': [],
+        }
+
     # Results storage
     if 'optimization_results' not in st.session_state:
         st.session_state.optimization_results = None
@@ -76,6 +87,36 @@ def initialize_session_state():
 def get_material_database() -> MaterialDatabase:
     """Shared material / PI code database"""
     return MaterialDatabase()
+
+def stock_sheet_from_material(material: MaterialData) -> SteelSheet:
+    """Registered material as a sheet the optimizer can cut from"""
+    return SteelSheet(
+        width=material.width,
+        height=material.height,
+        thickness=material.thickness,
+        material=material.material_type,
+        material_code=material.material_code,
+        name=material.spec_name
+    )
+
+def get_stock_sheets() -> List[SteelSheet]:
+    """
+    Registered materials the optimization may cut from
+    最適化で使用する登録材料
+
+    Materials marked 使用 in the material table, minus the ones left out on the
+    Optimization page. Empty when registered materials are switched off.
+    """
+    settings = st.session_state.optimization_settings
+    if not settings['use_registered_stock']:
+        return []
+
+    excluded = set(settings['excluded_stock_codes'])
+    return [
+        stock_sheet_from_material(material)
+        for material in get_material_database().get_enabled_materials()
+        if material.material_code not in excluded
+    ]
 
 def apply_pi_expansion(panel: Panel) -> None:
     """

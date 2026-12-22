@@ -291,6 +291,7 @@ def main():
     pages = [
         st.Page(home, title="ホーム", icon="🏠", default=True),
         st.Page("views/01_🔧_Panel_Input.py", title="パネル入力", icon="🔧"),
+        st.Page("views/04_📦_Materials.py", title="材料管理", icon="📦"),
         st.Page("views/02_🎯_Optimization.py", title="最適化", icon="🎯"),
         st.Page("views/03_📊_Results.py", title="結果", icon="📊"),
         st.Page("views/03_📋_PI_Code_Manager.py", title="PIコード管理", icon="📋"),

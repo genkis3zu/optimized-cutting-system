@@ -10,7 +10,8 @@ Steel Cutting Optimization System - A Streamlit-based application for optimizing
 
 Japanese is the base language: user-visible text in the app (labels, messages, exported documents) and
 commit messages / pull request descriptions are written in Japanese. Identifiers, session-state keys and
-file names stay in English.
+file names stay in English. The font stack for Japanese text is set in `.streamlit/config.toml`
+(Noto Sans JP, loaded in `app.py`, with OS fonts as fallback).
 
 ## Development Commands
 
@@ -78,7 +79,7 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
   - Minimum: 50mm × 50mm
   - Maximum Width: 1500mm
   - Maximum Height: 3100mm
-- **Standard Sheet Size**: 1500mm × 3100mm
+- **Standard Sheet Size**: 1500mm × 3100mm (the fallback template; real stock sizes come from the material table)
 - **Kerf (Cut Width)**: set in the sidebar (default 3mm) and left between panels; `IntegratedProcessor` defaults to 0 when used without the UI
 - **PI code expansion**: cutting size = finished size + the PI code's W/H expansion. Plaster (プラスタ) and back plate (裏板) offsets belong to separate parts and are not added (checked against `sample_data/output.txt` by `tests/test_pi_expansion.py`)
 
@@ -86,7 +87,7 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
 
 - **streamlit_app/**: The Streamlit application
   - `app.py`: Entry point (home page)
-  - `views/`: Panel Input, Optimization, Results, PI Code Manager (registered in `app.py` via `st.navigation`; not named `pages/` so Streamlit does not auto-discover them)
+  - `views/`: Panel Input, Materials, Optimization, Results, PI Code Manager (registered in `app.py` via `st.navigation`; not named `pages/` so Streamlit does not auto-discover them)
   - `components/sidebar.py`: Sidebar (settings, sheet templates, quick actions)
   - `utils/session_manager.py`: Session state helpers
 
@@ -96,8 +97,9 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
   - `database_models.py`: MaterialDatabase (SQLite: materials and PI codes)
 
 - **processing/**: Workflow
+  - `input_parser.py`: Panel input files → rows. Header files are read by column name (production export: 製造番号 / PI / W / H / 数量 / 色 / 板厚 / NCNO), others by position
   - `dimension_processor.py`: PI code lookup and dimension expansion
-  - `phase1_individual.py`: Groups panels by material/thickness and optimizes each group
+  - `phase1_individual.py`: Groups panels by material/thickness, picks the matching registered stock sheets and optimizes each group
   - `integrated_processor.py`: Input → expansion → optimization pipeline
 
 - **core/**:
@@ -107,8 +109,18 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
 
 ### Placement Algorithms
 
-- **Simple math**: single panel size per material → grid placement
-- **Shelf first-fit**: mixed sizes → rows of panels, sorted by area (guillotine-compatible)
+Chosen on the Optimization page (`core/batch_optimizer.py`):
+
+- **grid** (サイズ別グリッド): each panel size on its own sheets, laid out as a grid
+- **shelf** (棚方式): mixed sizes in rows, largest first (guillotine-compatible)
+- **auto** (自動): runs both and keeps the result with fewer unplaced panels, then higher efficiency, then fewer sheets
+
+### Stock Sheets (登録材料)
+
+- Stock sheets live in the `materials` table of `data/materials.db` (edited on the Materials page). Rows with `enabled = 1` are candidates.
+- A material batch is cut from the candidates whose material and thickness match the panels (names compared loosely: KW-90 = KW90). Without a match the sidebar's sheet template is used (default 1500×3100).
+- For every new sheet the optimizer tries each candidate and keeps the best one: least waste (歩留まり優先) or most panels (枚数優先).
+- Tests must not write to `data/materials.db`: the smoke tests run the app against a temporary copy.
 
 ### Data Flow
 
