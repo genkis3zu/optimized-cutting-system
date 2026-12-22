@@ -29,9 +29,30 @@ from utils.session_manager import (
 )
 from components.sidebar import render_sidebar
 
+# Display labels for the delimiter options (the option values are compared in parse_text_file)
+FILE_FORMAT_LABELS = {
+    'Auto-detect': '自動判別',
+    'CSV': 'CSV',
+    'TSV (Tab)': 'TSV（タブ区切り）',
+    'Custom Delimiter': 'その他の区切り文字'
+}
+
+# Display labels for the panel_grid row keys
+GRID_COLUMN_LABELS = {
+    'id': 'パネルID',
+    'width': '幅(mm)',
+    'height': '高さ(mm)',
+    'quantity': '数量',
+    'material': '材質',
+    'thickness': '板厚(mm)',
+    'priority': '優先度',
+    'rotation': '回転',
+    'pi_code': 'PIコード'
+}
+
 # Page configuration
 st.set_page_config(
-    page_title="Panel Input - Steel Cutting Optimizer",
+    page_title="パネル入力 - 鋼板切断最適化システム",
     page_icon="🔧",
     layout="wide"
 )
@@ -45,7 +66,7 @@ def get_database():
     try:
         return MaterialDatabase()
     except Exception as e:
-        st.error(f"Database initialization error: {e}")
+        st.error(f"データベース初期化エラー: {e}")
         return None
 
 def get_pi_codes_list():
@@ -74,6 +95,7 @@ def render_pi_code_selector(key_prefix: str, current_value: str = ""):
         options=pi_codes,
         index=current_index,
         key=f"{key_prefix}_pi_code",
+        placeholder="未選択",
         help="PIコードを選択してください（空白で寸法展開なし）"
     )
 
@@ -121,15 +143,15 @@ def main():
     # Header
     st.markdown("""
     <div style="background: linear-gradient(135deg, #2196F3, #1976D2); color: white; padding: 2rem; border-radius: 12px; margin-bottom: 2rem;">
-        <h1 style="margin: 0; font-size: 2.5rem;">🔧 Panel Input</h1>
+        <h1 style="margin: 0; font-size: 2.5rem;">🔧 パネル入力</h1>
         <p style="margin: 0.5rem 0 0 0; font-size: 1.1rem; opacity: 0.9;">
-            Add panels manually or import from CSV/Excel files
+            パネルを手入力、またはCSV/Excelファイルから取り込みます
         </p>
     </div>
     """, unsafe_allow_html=True)
     
     # Input method selection
-    tab1, tab2, tab3 = st.tabs(["➕ Manual Input", "📁 File Import", "📋 Current Panels"])
+    tab1, tab2, tab3 = st.tabs(["➕ 手入力", "📁 ファイル取り込み", "📋 登録済みパネル"])
     
     with tab1:
         render_manual_input()
@@ -142,7 +164,7 @@ def main():
 
 def render_manual_input():
     """Render grid-based manual panel input"""
-    st.markdown("### Grid Input - Add Multiple Panels")
+    st.markdown("### グリッド入力 - 複数パネルをまとめて追加")
 
     # Initialize grid data in session state
     if 'panel_grid' not in st.session_state:
@@ -187,7 +209,7 @@ def render_manual_input():
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
-        if st.button("➕ Add Row", help="Add new panel row"):
+        if st.button("➕ 行を追加", help="パネルの行を1行追加します"):
             st.session_state.panel_grid.append({
                 'id': f'Panel_{len(st.session_state.panel_grid) + 1}',
                 'width': 968,
@@ -202,13 +224,13 @@ def render_manual_input():
             st.rerun()
 
     with col2:
-        if st.button("🗑️ Remove Last", help="Remove last row"):
+        if st.button("🗑️ 最終行を削除", help="最後の行を削除します"):
             if len(st.session_state.panel_grid) > 0:
                 st.session_state.panel_grid.pop()
                 st.rerun()
 
     with col3:
-        if st.button("🔄 Reset Grid", help="Reset to default examples"):
+        if st.button("🔄 グリッドをリセット", help="初期のサンプルに戻します"):
             st.session_state.panel_grid = [
                 {
                     'id': 'Panel_968x712',
@@ -225,23 +247,23 @@ def render_manual_input():
             st.rerun()
 
     with col4:
-        if st.button("📋 Load Template", help="Load common panel templates"):
+        if st.button("📋 テンプレートを読み込み", help="よく使うパネルのテンプレートを読み込みます"):
             render_template_selector()
 
     # File input section
     st.markdown("---")
-    st.markdown("#### 📁 File Input")
+    st.markdown("#### 📁 ファイル入力")
     render_file_input()
 
     # Grid input interface
-    st.markdown("#### 📊 Panel Input Grid")
-    st.markdown("Edit the table below to define multiple panels at once:")
+    st.markdown("#### 📊 パネル入力グリッド")
+    st.markdown("下の表を編集して、複数のパネルをまとめて定義します。")
 
     # Create editable grid using columns
     if st.session_state.panel_grid:
         # Headers
         header_cols = st.columns([2, 1.2, 1.2, 1, 1.5, 1, 1, 1, 1.5])
-        headers = ['Panel ID', 'Width(mm)', 'Height(mm)', 'Qty', 'Material', 'Thick(mm)', 'Priority', 'Rotate', 'PI Code']
+        headers = ['パネルID', '幅(mm)', '高さ(mm)', '数量', '材質', '板厚(mm)', '優先度', '回転', 'PIコード']
 
         for i, header in enumerate(headers):
             header_cols[i].markdown(f"**{header}**")
@@ -252,7 +274,7 @@ def render_manual_input():
 
             with cols[0]:
                 panel_data['id'] = st.text_input(
-                    "ID",
+                    "パネルID",
                     value=panel_data['id'],
                     key=f"id_{idx}",
                     label_visibility="collapsed"
@@ -260,7 +282,7 @@ def render_manual_input():
 
             with cols[1]:
                 panel_data['width'] = st.number_input(
-                    "Width",
+                    "幅",
                     min_value=50,
                     max_value=1500,
                     value=panel_data['width'],
@@ -270,7 +292,7 @@ def render_manual_input():
 
             with cols[2]:
                 panel_data['height'] = st.number_input(
-                    "Height",
+                    "高さ",
                     min_value=50,
                     max_value=3100,
                     value=panel_data['height'],
@@ -280,7 +302,7 @@ def render_manual_input():
 
             with cols[3]:
                 panel_data['quantity'] = st.number_input(
-                    "Qty",
+                    "数量",
                     min_value=1,
                     max_value=1000,
                     value=panel_data['quantity'],
@@ -296,7 +318,7 @@ def render_manual_input():
                     current_idx = 0
 
                 panel_data['material'] = st.selectbox(
-                    "Material",
+                    "材質",
                     options=material_options,
                     index=current_idx,
                     key=f"material_{idx}",
@@ -311,7 +333,7 @@ def render_manual_input():
                     current_idx = 5  # Default to 6.0mm
 
                 panel_data['thickness'] = st.selectbox(
-                    "Thickness",
+                    "板厚",
                     options=thickness_options,
                     index=current_idx,
                     key=f"thickness_{idx}",
@@ -320,7 +342,7 @@ def render_manual_input():
 
             with cols[6]:
                 panel_data['priority'] = st.slider(
-                    "Priority",
+                    "優先度",
                     min_value=1,
                     max_value=10,
                     value=panel_data['priority'],
@@ -330,7 +352,7 @@ def render_manual_input():
 
             with cols[7]:
                 panel_data['rotation'] = st.checkbox(
-                    "Rotate",
+                    "回転",
                     value=panel_data['rotation'],
                     key=f"rotation_{idx}",
                     label_visibility="collapsed"
@@ -344,11 +366,12 @@ def render_manual_input():
                     current_pi_index = pi_codes_options.index(panel_data['pi_code'])
 
                 panel_data['pi_code'] = st.selectbox(
-                    "PI Code",
+                    "PIコード",
                     options=pi_codes_options,
                     index=current_pi_index,
                     key=f"pi_code_{idx}",
                     label_visibility="collapsed",
+                    placeholder="未選択",
                     help="寸法展開用PIコード"
                 )
 
@@ -364,14 +387,14 @@ def render_manual_input():
         col1, col2, col3, col4 = st.columns(4)
 
         with col1:
-            st.metric("Panel Types", total_panels)
+            st.metric("パネル種類数", total_panels)
         with col2:
-            st.metric("Total Pieces", total_quantity)
+            st.metric("総枚数", total_quantity)
         with col3:
-            st.metric("Total Area", f"{total_area:.1f} m²")
+            st.metric("総面積", f"{total_area:.1f} m²")
         with col4:
             materials = set(row['material'] for row in st.session_state.panel_grid)
-            st.metric("Materials", len(materials))
+            st.metric("材質数", len(materials))
 
     # Action buttons
     col1, col2, col3 = st.columns([2, 1, 1])
@@ -379,39 +402,39 @@ def render_manual_input():
     with col1:
         if st.session_state.panel_grid:
             # Show preview of first few panels
-            preview_text = "Preview: "
+            preview_text = "プレビュー: "
             for i, row in enumerate(st.session_state.panel_grid[:3]):
                 preview_text += f"{row['id']}({row['width']}×{row['height']}×{row['quantity']})"
                 if i < min(2, len(st.session_state.panel_grid) - 1):
                     preview_text += ", "
 
             if len(st.session_state.panel_grid) > 3:
-                preview_text += f" ... and {len(st.session_state.panel_grid) - 3} more"
+                preview_text += f" ... 他 {len(st.session_state.panel_grid) - 3} 件"
 
             st.info(preview_text)
 
     with col2:
-        if st.button("🚀 Add All Panels", type="primary", help="Add all panels in grid to workspace"):
+        if st.button("🚀 全パネルを追加", type="primary", help="グリッドのパネルをすべて登録します"):
             add_panels_from_grid()
 
     with col3:
-        if st.button("💾 Save Template", help="Save current grid as template"):
+        if st.button("💾 テンプレートを保存", help="現在のグリッドをテンプレートとして保存します"):
             save_grid_as_template()
 
 def render_template_selector():
     """Render template selection popup"""
-    with st.expander("📋 Panel Templates", expanded=True):
+    with st.expander("📋 パネルテンプレート", expanded=True):
 
         templates = {
-            "User's 968×712 Case": [
+            "968×712 サンプルケース": [
                 {'id': 'Panel_968x712', 'width': 968, 'height': 712, 'quantity': 12, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''}
             ],
-            "Mixed Size Batch": [
+            "サイズ混在バッチ": [
                 {'id': 'Large_Panel', 'width': 1200, 'height': 800, 'quantity': 4, 'material': 'SGCC', 'thickness': 6.0, 'priority': 8, 'rotation': True, 'pi_code': ''},
                 {'id': 'Medium_Panel', 'width': 800, 'height': 600, 'quantity': 8, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
                 {'id': 'Small_Panel', 'width': 400, 'height': 300, 'quantity': 16, 'material': 'SGCC', 'thickness': 6.0, 'priority': 3, 'rotation': True, 'pi_code': ''}
             ],
-            "Multi-Material": [
+            "複数材質": [
                 {'id': 'SGCC_Panel', 'width': 750, 'height': 750, 'quantity': 6, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
                 {'id': 'SPCC_Panel', 'width': 600, 'height': 900, 'quantity': 4, 'material': 'SPCC', 'thickness': 4.5, 'priority': 7, 'rotation': True, 'pi_code': ''},
                 {'id': 'SS400_Panel', 'width': 500, 'height': 1000, 'quantity': 8, 'material': 'SS400', 'thickness': 8.0, 'priority': 6, 'rotation': True, 'pi_code': ''}
@@ -419,20 +442,20 @@ def render_template_selector():
         }
 
         selected_template = st.selectbox(
-            "Choose Template",
+            "テンプレートを選択",
             options=list(templates.keys()),
-            help="Select a predefined panel template"
+            help="定義済みのパネルテンプレートを選択します"
         )
 
-        if st.button("📥 Load Template", key="load_template_btn"):
+        if st.button("📥 テンプレートを読み込み", key="load_template_btn"):
             st.session_state.panel_grid = templates[selected_template].copy()
-            st.success(f"✅ Loaded template: {selected_template}")
+            st.success(f"✅ テンプレートを読み込みました: {selected_template}")
             st.rerun()
 
 def add_panels_from_grid():
     """Add all panels from grid to main panel list"""
     if not st.session_state.panel_grid:
-        st.warning("No panels in grid to add")
+        st.warning("追加するパネルがグリッドにありません")
         return
 
     added_count = 0
@@ -462,21 +485,21 @@ def add_panels_from_grid():
 
         except Exception as e:
             error_count += 1
-            st.error(f"Panel {panel_data['id']}: {str(e)}")
+            st.error(f"パネル {panel_data['id']}: {str(e)}")
 
         # Update progress
         progress_bar.progress((i + 1) / len(st.session_state.panel_grid))
-        status_text.text(f"Processing panel {i + 1} of {len(st.session_state.panel_grid)}")
+        status_text.text(f"パネルを処理中: {i + 1} / {len(st.session_state.panel_grid)}")
 
     # Results
     if added_count > 0:
-        st.success(f"✅ Successfully added {added_count} panels to workspace")
+        st.success(f"✅ {added_count} 件のパネルを追加しました")
 
         # Clear the grid after successful addition
         st.session_state.panel_grid = []
 
     if error_count > 0:
-        st.warning(f"⚠️ {error_count} panels failed to add")
+        st.warning(f"⚠️ {error_count} 件のパネルを追加できませんでした")
 
     st.rerun()
 
@@ -495,6 +518,7 @@ def render_file_input():
         file_format = st.selectbox(
             "ファイル形式",
             options=['Auto-detect', 'CSV', 'TSV (Tab)', 'Custom Delimiter'],
+            format_func=lambda option: FILE_FORMAT_LABELS.get(option, option),
             help="ファイルの区切り文字形式を選択"
         )
 
@@ -521,7 +545,7 @@ def render_file_input():
                 lines = text_content.split('\n')[:10]  # Show first 10 lines
                 st.text('\n'.join(lines))
                 if len(text_content.split('\n')) > 10:
-                    st.caption(f"... and {len(text_content.split('\n')) - 10} more lines")
+                    st.caption(f"... 他 {len(text_content.split('\n')) - 10} 行")
 
             # Parse based on format
             parsed_data = parse_text_file(text_content, file_format)
@@ -531,11 +555,11 @@ def render_file_input():
 
                 # Show parsed data preview
                 if len(parsed_data) > 0:
-                    df_preview = pd.DataFrame(parsed_data[:5])  # Show first 5 rows
+                    df_preview = pd.DataFrame(parsed_data[:5]).rename(columns=GRID_COLUMN_LABELS)  # Show first 5 rows
                     st.dataframe(df_preview, use_container_width=True)
 
                     if len(parsed_data) > 5:
-                        st.caption(f"... and {len(parsed_data) - 5} more rows")
+                        st.caption(f"... 他 {len(parsed_data) - 5} 行")
 
                 # Load into grid button
                 col1, col2 = st.columns(2)
@@ -717,7 +741,7 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
         st.session_state['optimization_result'] = result
         st.session_state['optimization_report'] = report
 
-        st.info("📊 詳細な結果は「最適化結果」ページでご確認いただけます")
+        st.info("📊 詳細な結果は「結果」ページでご確認いただけます")
 
     except Exception as e:
         st.error(f"最適化処理エラー: {e}")
@@ -725,7 +749,7 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
 def save_grid_as_template():
     """Save current grid as a custom template"""
     if not st.session_state.panel_grid:
-        st.warning("No panels in grid to save")
+        st.warning("保存するパネルがグリッドにありません")
         return
 
     # This could be enhanced to save to a file or database
@@ -739,7 +763,7 @@ def save_grid_as_template():
     }
 
     st.download_button(
-        label="💾 Download Template JSON",
+        label="💾 テンプレートJSONをダウンロード",
         data=json.dumps(template_data, indent=2, ensure_ascii=False),
         file_name=f"panel_template_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.json",
         mime="application/json"
@@ -747,13 +771,13 @@ def save_grid_as_template():
 
 def render_file_import():
     """Render file import interface"""
-    st.markdown("### Import from File")
+    st.markdown("### ファイルから取り込み")
     
     # File upload
     uploaded_file = st.file_uploader(
-        "Choose CSV or Excel file",
+        "CSVまたはExcelファイルを選択",
         type=['csv', 'xlsx', 'xls'],
-        help="Upload panel data in CSV or Excel format"
+        help="CSVまたはExcel形式のパネルデータをアップロードします"
     )
     
     if uploaded_file:
@@ -764,35 +788,35 @@ def render_file_import():
             else:
                 df = pd.read_excel(uploaded_file)
             
-            st.success(f"✅ Loaded {len(df)} rows from {uploaded_file.name}")
+            st.success(f"✅ {uploaded_file.name} から {len(df)} 行を読み込みました")
             
             # Show preview
-            st.markdown("#### Data Preview")
+            st.markdown("#### データプレビュー")
             st.dataframe(df.head(), use_container_width=True)
             
             # Column mapping
-            st.markdown("#### Column Mapping")
+            st.markdown("#### 列の対応付け")
             col1, col2, col3 = st.columns(3)
             
             available_columns = df.columns.tolist()
             
             with col1:
-                id_col = st.selectbox("Panel ID Column", options=available_columns, index=0)
-                width_col = st.selectbox("Width Column", options=available_columns, index=1 if len(available_columns) > 1 else 0)
-                height_col = st.selectbox("Height Column", options=available_columns, index=2 if len(available_columns) > 2 else 0)
+                id_col = st.selectbox("パネルIDの列", options=available_columns, index=0)
+                width_col = st.selectbox("幅の列", options=available_columns, index=1 if len(available_columns) > 1 else 0)
+                height_col = st.selectbox("高さの列", options=available_columns, index=2 if len(available_columns) > 2 else 0)
             
             with col2:
-                quantity_col = st.selectbox("Quantity Column", options=available_columns, index=3 if len(available_columns) > 3 else 0)
-                material_col = st.selectbox("Material Column", options=available_columns, index=4 if len(available_columns) > 4 else 0)
-                thickness_col = st.selectbox("Thickness Column", options=available_columns, index=5 if len(available_columns) > 5 else 0)
+                quantity_col = st.selectbox("数量の列", options=available_columns, index=3 if len(available_columns) > 3 else 0)
+                material_col = st.selectbox("材質の列", options=available_columns, index=4 if len(available_columns) > 4 else 0)
+                thickness_col = st.selectbox("板厚の列", options=available_columns, index=5 if len(available_columns) > 5 else 0)
             
             with col3:
-                default_material = st.selectbox("Default Material", options=get_cached_material_options(), index=0)
-                default_thickness = st.selectbox("Default Thickness", options=get_cached_thickness_options(), index=5)
-                allow_rotation_default = st.checkbox("Default Allow Rotation", value=True)
+                default_material = st.selectbox("既定の材質", options=get_cached_material_options(), index=0)
+                default_thickness = st.selectbox("既定の板厚", options=get_cached_thickness_options(), index=5)
+                allow_rotation_default = st.checkbox("既定で回転を許可", value=True)
             
             # Import button
-            if st.button("📥 Import Panels", type="primary"):
+            if st.button("📥 パネルを取り込み", type="primary"):
                 imported_count = 0
                 error_count = 0
                 
@@ -821,26 +845,26 @@ def render_file_import():
                     
                     except Exception as e:
                         error_count += 1
-                        st.error(f"Row {index+1}: {str(e)}")
+                        st.error(f"{index+1} 行目: {str(e)}")
                     
                     # Update progress
                     progress_bar.progress((index + 1) / len(df))
-                    status_text.text(f"Processing row {index + 1} of {len(df)}")
+                    status_text.text(f"行を処理中: {index + 1} / {len(df)}")
                 
                 # Results
                 if imported_count > 0:
-                    st.success(f"✅ Successfully imported {imported_count} panels")
+                    st.success(f"✅ {imported_count} 件のパネルを取り込みました")
                 
                 if error_count > 0:
-                    st.warning(f"⚠️ {error_count} panels failed to import")
+                    st.warning(f"⚠️ {error_count} 件のパネルを取り込めませんでした")
                 
                 st.rerun()
                 
         except Exception as e:
-            st.error(f"Failed to read file: {str(e)}")
+            st.error(f"ファイルの読み込みに失敗しました: {str(e)}")
     
     # Template download
-    st.markdown("#### Template Files")
+    st.markdown("#### テンプレートファイル")
     col1, col2 = st.columns(2)
     
     with col1:
@@ -858,7 +882,7 @@ def render_file_import():
         csv_template.to_csv(csv_buffer, index=False)
         
         st.download_button(
-            "📁 Download CSV Template",
+            "📁 CSVテンプレートをダウンロード",
             data=csv_buffer.getvalue(),
             file_name="panel_template.csv",
             mime="text/csv"
@@ -870,7 +894,7 @@ def render_file_import():
         csv_template.to_excel(excel_buffer, index=False)
         
         st.download_button(
-            "📊 Download Excel Template", 
+            "📊 Excelテンプレートをダウンロード", 
             data=excel_buffer.getvalue(),
             file_name="panel_template.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -878,10 +902,10 @@ def render_file_import():
 
 def render_current_panels():
     """Render current panels management"""
-    st.markdown("### Current Panels")
+    st.markdown("### 登録済みパネル")
     
     if not st.session_state.panels:
-        st.info("No panels added yet. Use the Manual Input or File Import tabs to add panels.")
+        st.info("パネルはまだ登録されていません。「手入力」または「ファイル取り込み」タブから追加してください。")
         return
     
     # Summary statistics
@@ -890,37 +914,37 @@ def render_current_panels():
     col1, col2, col3, col4 = st.columns(4)
     
     with col1:
-        st.metric("Panel Types", len(st.session_state.panels))
+        st.metric("パネル種類数", len(st.session_state.panels))
     
     with col2:
         total_quantity = sum(p.quantity for p in st.session_state.panels)
-        st.metric("Total Pieces", total_quantity)
+        st.metric("総枚数", total_quantity)
     
     with col3:
-        st.metric("Materials", len(summary))
+        st.metric("材質数", len(summary))
     
     with col4:
         total_area = sum(p.cutting_area * p.quantity for p in st.session_state.panels) / 1_000_000
-        st.metric("Total Area", f"{total_area:.1f} m²")
+        st.metric("総面積", f"{total_area:.1f} m²")
     
     # Material breakdown
-    st.markdown("#### By Material Type")
+    st.markdown("#### 材質別")
     
     for material, data in summary.items():
-        with st.expander(f"📐 {material} - {data['panel_count']} types, {data['total_quantity']} pieces"):
+        with st.expander(f"📐 {material} - {data['panel_count']}種類、{data['total_quantity']}枚"):
             material_panels = [p for p in st.session_state.panels if p.material == material]
             
             # Create DataFrame for display
             panel_data = []
             for panel in material_panels:
                 panel_data.append({
-                    'ID': panel.id,
-                    'Size (mm)': f"{panel.width}×{panel.height}",
-                    'Quantity': panel.quantity,
-                    'Area (m²)': f"{panel.cutting_area * panel.quantity / 1_000_000:.2f}",
-                    'Thickness': f"{panel.thickness}mm",
-                    'Priority': panel.priority,
-                    'Rotation': "Yes" if panel.allow_rotation else "No"
+                    'パネルID': panel.id,
+                    'サイズ (mm)': f"{panel.width}×{panel.height}",
+                    '数量': panel.quantity,
+                    '面積 (m²)': f"{panel.cutting_area * panel.quantity / 1_000_000:.2f}",
+                    '板厚': f"{panel.thickness}mm",
+                    '優先度': panel.priority,
+                    '回転': "可" if panel.allow_rotation else "不可"
                 })
             
             df = pd.DataFrame(panel_data)
@@ -930,17 +954,17 @@ def render_current_panels():
             col1, col2 = st.columns(2)
             
             with col1:
-                if st.button(f"🗑️ Clear {material} Panels", key=f"clear_{material}"):
+                if st.button(f"🗑️ {material} のパネルを削除", key=f"clear_{material}"):
                     # Remove all panels of this material
                     st.session_state.panels = [p for p in st.session_state.panels if p.material != material]
-                    st.success(f"Cleared all {material} panels")
+                    st.success(f"{material} のパネルをすべて削除しました")
                     st.rerun()
             
             with col2:
                 # Export material panels
-                csv_data = df.to_csv(index=False)
+                csv_data = df.to_csv(index=False).encode('utf-8-sig')  # BOM so Excel reads the Japanese headers
                 st.download_button(
-                    f"📁 Export {material}",
+                    f"📁 {material} をエクスポート",
                     data=csv_data,
                     file_name=f"{material}_panels.csv",
                     mime="text/csv",

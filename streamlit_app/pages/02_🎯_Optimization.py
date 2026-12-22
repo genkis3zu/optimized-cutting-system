@@ -28,9 +28,16 @@ from utils.session_manager import (
 )
 from components.sidebar import render_sidebar
 
+# Display labels for OptimizationType values
+STRATEGY_LABELS = {
+    'simple_math': '数式計算 (SimpleMath)',
+    'complex_algorithm': '複合アルゴリズム (ComplexAlgorithm)',
+    'hybrid': 'ハイブリッド'
+}
+
 # Page configuration
 st.set_page_config(
-    page_title="Optimization - Steel Cutting Optimizer",
+    page_title="最適化 - 鋼板切断最適化システム",
     page_icon="🎯",
     layout="wide"
 )
@@ -79,22 +86,22 @@ def main():
     # Header
     st.markdown("""
     <div style="background: linear-gradient(135deg, #FF9800, #F57C00); color: white; padding: 2rem; border-radius: 12px; margin-bottom: 2rem;">
-        <h1 style="margin: 0; font-size: 2.5rem;">🎯 Optimization</h1>
+        <h1 style="margin: 0; font-size: 2.5rem;">🎯 最適化</h1>
         <p style="margin: 0.5rem 0 0 0; font-size: 1.1rem; opacity: 0.9;">
-            Execute material-based optimization with intelligent strategy selection
+            材質ごとに方式を自動選択して最適化を実行します
         </p>
     </div>
     """, unsafe_allow_html=True)
     
     # Check if we have panels
     if not st.session_state.panels:
-        st.warning("⚠️ No panels found. Please add panels in the Panel Input page first.")
-        if st.button("➡️ Go to Panel Input"):
+        st.warning("⚠️ パネルがありません。先に「パネル入力」ページでパネルを追加してください。")
+        if st.button("➡️ パネル入力へ"):
             st.switch_page("pages/01_🔧_Panel_Input.py")
         return
     
     # Main content tabs
-    tab1, tab2, tab3 = st.tabs(["🔍 Pre-Analysis", "🚀 Execute Optimization", "📈 Real-time Monitor"])
+    tab1, tab2, tab3 = st.tabs(["🔍 事前分析", "🚀 最適化実行", "📈 リアルタイムモニター"])
     
     with tab1:
         render_pre_analysis()
@@ -107,7 +114,7 @@ def main():
 
 def render_pre_analysis():
     """Render pre-optimization analysis"""
-    st.markdown("### 🔍 Pre-Optimization Analysis")
+    st.markdown("### 🔍 最適化前の分析")
     
     summary = get_material_summary()
     
@@ -120,21 +127,21 @@ def render_pre_analysis():
     material_count = len(summary)
     
     with col1:
-        st.metric("Panel Types", total_panels)
+        st.metric("パネル種類数", total_panels)
     with col2:
-        st.metric("Total Pieces", total_quantity)
+        st.metric("総枚数", total_quantity)
     with col3:
-        st.metric("Total Area", f"{total_area:.1f} m²")
+        st.metric("総面積", f"{total_area:.1f} m²")
     with col4:
-        st.metric("Materials", material_count)
+        st.metric("材質数", material_count)
     
     # Strategy prediction for each material
-    st.markdown("#### 🧠 Strategy Prediction by Material")
+    st.markdown("#### 🧠 材質別の最適化方式（予測）")
     
     processor = IndividualMaterialProcessor()
     
     for material, data in summary.items():
-        with st.expander(f"📐 {material} - Strategy Analysis", expanded=True):
+        with st.expander(f"📐 {material} - 方式の分析", expanded=True):
             material_panels = [p for p in st.session_state.panels if p.material == material]
             
             col1, col2 = st.columns([2, 1])
@@ -166,7 +173,8 @@ def render_pre_analysis():
                 
                 # Display strategy breakdown
                 for strategy, panel_list in strategy_breakdown.items():
-                    st.markdown(f"**{strategy.replace('_', ' ').title()}**: {len(panel_list)} panel types")
+                    strategy_label = STRATEGY_LABELS.get(strategy, strategy.replace('_', ' ').title())
+                    st.markdown(f"**{strategy_label}**: パネル {len(panel_list)} 種類")
                     
                     for item in panel_list:
                         panel = item['panel']
@@ -189,11 +197,11 @@ def render_pre_analysis():
                         
                         expected_efficiency = (panel.cutting_area * panels_per_sheet) / sheet.area
                         
-                        st.metric("Expected/Sheet", f"{panels_per_sheet} panels")
-                        st.metric("Expected Efficiency", f"{expected_efficiency:.1%}")
+                        st.metric("予想枚数/シート", f"{panels_per_sheet} 枚")
+                        st.metric("予想効率", f"{expected_efficiency:.1%}")
                         
                         if panels_per_sheet == 4 and panel.cutting_width == 968 and panel.cutting_height == 712:
-                            st.success("🎯 User's 968×712 case detected!")
+                            st.success("🎯 968×712 のケースを検出しました")
 
 def get_sheet_template(material: str, thickness: float) -> SteelSheet:
     """Sheet template for a material, falling back to the standard sheet the optimizer uses"""
@@ -208,60 +216,60 @@ def get_strategy_reason(panel: Panel, sheet) -> str:
     cutting_h = panel.cutting_height
     
     if not sheet:
-        return "No sheet template"
+        return "シートテンプレートなし"
     
     sheet_w = sheet.width
     sheet_h = sheet.height
     
     # Check conditions in order
     if abs(cutting_w - sheet_w) < 1.0:
-        return "Panel width matches sheet width exactly"
+        return "パネル幅がシート幅と一致"
     
     if abs(cutting_w * 2 - sheet_w) < 1.0:
-        return "Two panels fit exactly in width"
+        return "幅方向に2枚がちょうど収まる"
     
     if abs(cutting_w * 3 - sheet_w) < 1.0:
-        return "Three panels fit exactly in width"
+        return "幅方向に3枚がちょうど収まる"
     
     panels_w = int(sheet_w // cutting_w)
     panels_h = int(sheet_h // cutting_h)
     
     if panels_w >= 1 and panels_h >= 1:
-        return f"Simple grid: {panels_w}×{panels_h} panels"
+        return f"単純グリッド: {panels_w}×{panels_h} 枚"
     
-    return "Complex packing required"
+    return "複雑な配置計算が必要"
 
 def render_optimization_execution():
     """Render optimization execution interface"""
-    st.markdown("### 🚀 Execute Optimization")
+    st.markdown("### 🚀 最適化の実行")
     
     # Optimization settings
     with st.container():
         st.markdown('<div class="batch-preview">', unsafe_allow_html=True)
-        st.markdown("#### ⚙️ Optimization Settings")
+        st.markdown("#### ⚙️ 最適化設定")
         
         constraints = get_optimization_constraints()
         
         col1, col2, col3 = st.columns(3)
         
         with col1:
-            st.metric("Kerf Width", f"{constraints.kerf_width} mm")
-            st.metric("Safety Margin", f"{constraints.safety_margin} mm")
+            st.metric("切断代 (Kerf)", f"{constraints.kerf_width} mm")
+            st.metric("安全マージン", f"{constraints.safety_margin} mm")
         
         with col2:
-            st.metric("Min Efficiency", f"{constraints.min_efficiency_threshold:.0%}")
-            st.metric("Max Time", f"{constraints.max_processing_time} sec")
+            st.metric("最低効率", f"{constraints.min_efficiency_threshold:.0%}")
+            st.metric("最大処理時間", f"{constraints.max_processing_time} 秒")
         
         with col3:
-            st.metric("Material Mixing", "🚫 Disabled")
-            st.metric("Legacy Code", "✅ Clean")
+            st.metric("材質の混在", "🚫 無効")
+            st.metric("処理方式", "材質別処理")
         
         st.markdown('</div>', unsafe_allow_html=True)
     
     # Material batch preview
     summary = get_material_summary()
     
-    st.markdown("#### 📦 Material Batches to Process")
+    st.markdown("#### 📦 処理対象の材質バッチ")
     
     for material, data in summary.items():
         with st.container():
@@ -271,16 +279,16 @@ def render_optimization_execution():
             
             with col1:
                 st.markdown(f"**{material}**")
-                st.text(f"{data['thickness']}mm thick")
+                st.text(f"板厚 {data['thickness']}mm")
             
             with col2:
-                st.metric("Panel Types", data['panel_count'])
+                st.metric("パネル種類数", data['panel_count'])
             
             with col3:
-                st.metric("Total Pieces", data['total_quantity'])
+                st.metric("総枚数", data['total_quantity'])
             
             with col4:
-                st.metric("Total Area", f"{data['total_area']/1_000_000:.1f} m²")
+                st.metric("総面積", f"{data['total_area']/1_000_000:.1f} m²")
             
             st.markdown('</div>', unsafe_allow_html=True)
     
@@ -290,10 +298,10 @@ def render_optimization_execution():
     col1, col2, col3 = st.columns([2, 1, 2])
     
     with col2:
-        if st.button("🚀 Start Optimization", 
+        if st.button("🚀 最適化を開始", 
                     type="primary", 
                     use_container_width=True,
-                    help="Begin individual material processing"):
+                    help="材質ごとの個別処理を開始します"):
             
             # Store execution flag in session state
             st.session_state.optimization_running = True
@@ -302,7 +310,7 @@ def render_optimization_execution():
 
 def render_monitoring():
     """Render real-time monitoring during optimization"""
-    st.markdown("### 📈 Real-time Monitor")
+    st.markdown("### 📈 リアルタイムモニター")
     
     # Check if optimization is running
     if hasattr(st.session_state, 'optimization_running') and st.session_state.optimization_running:
@@ -312,7 +320,7 @@ def render_monitoring():
         display_completed_results()
     
     else:
-        st.info("🔄 No optimization running. Start optimization in the Execute tab to see real-time monitoring.")
+        st.info("🔄 最適化は実行されていません。「最適化実行」タブで開始すると、ここに処理状況が表示されます。")
 
 def execute_optimization_with_monitoring():
     """Execute optimization with real-time monitoring"""
@@ -326,18 +334,18 @@ def execute_optimization_with_monitoring():
         processor = IndividualMaterialProcessor()
         
         # Update status
-        status_placeholder.info("🔄 Starting optimization...")
+        status_placeholder.info("🔄 最適化を開始しています...")
         progress_bar.progress(0.1)
         
         # Execute optimization
-        with st.spinner("Processing materials..."):
+        with st.spinner("材質ごとに処理中..."):
             start_time = time.time()
             result = processor.process_all_materials(st.session_state.panels)
             processing_time = time.time() - start_time
         
         # Update progress
         progress_bar.progress(0.8)
-        status_placeholder.success("✅ Optimization completed!")
+        status_placeholder.success("✅ 最適化が完了しました")
         
         # Save results
         save_optimization_results(result)
@@ -354,19 +362,19 @@ def execute_optimization_with_monitoring():
         
         # Auto-navigate to results after a delay
         time.sleep(2)
-        st.success("🎯 Optimization completed! Redirecting to Results page...")
+        st.success("🎯 最適化が完了しました。「結果」ページへ移動します...")
         time.sleep(1)
         st.switch_page("pages/03_📊_Results.py")
         
     except Exception as e:
         progress_bar.progress(0.0)
-        status_placeholder.error(f"❌ Optimization failed: {str(e)}")
+        status_placeholder.error(f"❌ 最適化に失敗しました: {str(e)}")
         st.session_state.optimization_running = False
-        st.error(f"Error details: {str(e)}")
+        st.error(f"エラー詳細: {str(e)}")
 
 def display_optimization_summary(result: BatchOptimizationResult):
     """Display quick optimization summary"""
-    st.markdown("#### 📊 Quick Results Summary")
+    st.markdown("#### 📊 結果サマリー")
     
     col1, col2, col3, col4 = st.columns(4)
     
@@ -375,33 +383,33 @@ def display_optimization_summary(result: BatchOptimizationResult):
     total_sheets = sum(len(r.placement_results) for r in result.processing_results)
     
     with col1:
-        st.metric("Overall Efficiency", f"{result.overall_efficiency:.1%}")
+        st.metric("総合効率", f"{result.overall_efficiency:.1%}")
     
     with col2:
-        st.metric("High Efficiency Batches", high_eff_count)
+        st.metric("高効率バッチ数", high_eff_count)
     
     with col3:
-        st.metric("Total Sheets Used", total_sheets)
+        st.metric("使用シート総数", total_sheets)
     
     with col4:
-        st.metric("Processing Time", f"{result.total_processing_time:.2f}s")
+        st.metric("処理時間", f"{result.total_processing_time:.2f}s")
     
     # Individual batch results
     if result.high_efficiency_results:
-        st.success(f"✅ {high_eff_count} material batch(es) achieved high efficiency")
+        st.success(f"✅ {high_eff_count} 件の材質バッチが高効率を達成しました")
     
     if result.low_efficiency_results:
-        st.warning(f"⚠️ {low_eff_count} material batch(es) need residual processing")
+        st.warning(f"⚠️ {low_eff_count} 件の材質バッチは残材処理が必要です")
 
 def display_completed_results():
     """Display monitoring for completed optimization"""
     result = st.session_state.optimization_results
     
     if not result:
-        st.info("No optimization results found.")
+        st.info("最適化結果がありません。")
         return
     
-    st.markdown("#### 📈 Completed Optimization Monitor")
+    st.markdown("#### 📈 完了した最適化のモニター")
     
     # Create monitoring dashboard
     col1, col2 = st.columns(2)
@@ -417,25 +425,25 @@ def display_completed_results():
         st.plotly_chart(fig_material, use_container_width=True)
     
     # Processing details
-    st.markdown("#### 🔍 Processing Details")
+    st.markdown("#### 🔍 処理の詳細")
     
     for i, batch_result in enumerate(result.processing_results):
-        with st.expander(f"{batch_result.batch.material_type} - {batch_result.efficiency:.1%} efficiency"):
+        with st.expander(f"{batch_result.batch.material_type} - 効率 {batch_result.efficiency:.1%}"):
             col1, col2, col3 = st.columns(3)
             
             with col1:
-                st.metric("Sheets Used", batch_result.total_sheets_used)
-                st.metric("Algorithm", batch_result.algorithm_used)
+                st.metric("使用シート数", batch_result.total_sheets_used)
+                st.metric("アルゴリズム", batch_result.algorithm_used)
             
             with col2:
-                st.metric("Processing Time", f"{batch_result.processing_time:.2f}s")
-                st.metric("Unplaced Panels", len(batch_result.unplaced_panels))
+                st.metric("処理時間", f"{batch_result.processing_time:.2f}s")
+                st.metric("未配置パネル", len(batch_result.unplaced_panels))
             
             with col3:
                 if batch_result.placement_results:
                     first_sheet = batch_result.placement_results[0]
-                    st.metric("Panels/Sheet", len(first_sheet.panels))
-                    st.metric("Sheet Efficiency", f"{first_sheet.efficiency:.1%}")
+                    st.metric("パネル数/シート", len(first_sheet.panels))
+                    st.metric("シート効率", f"{first_sheet.efficiency:.1%}")
 
 def create_efficiency_chart(result: BatchOptimizationResult):
     """Create efficiency comparison chart"""
@@ -460,15 +468,15 @@ def create_efficiency_chart(result: BatchOptimizationResult):
     ])
     
     fig.update_layout(
-        title="Material Efficiency Comparison",
-        xaxis_title="Material Type",
-        yaxis_title="Efficiency (%)",
+        title="材質別効率の比較",
+        xaxis_title="材質",
+        yaxis_title="効率 (%)",
         height=300
     )
     
     # Add threshold line
     fig.add_hline(y=70, line_dash="dash", line_color="red", 
-                  annotation_text="70% Threshold")
+                  annotation_text="70% しきい値")
     
     return fig
 
@@ -478,13 +486,13 @@ def create_material_breakdown_chart(result: BatchOptimizationResult):
     low_eff = len(result.low_efficiency_results)
     
     fig = go.Figure(data=[
-        go.Pie(labels=['High Efficiency', 'Low Efficiency'],
+        go.Pie(labels=['高効率', '低効率'],
                values=[high_eff, low_eff],
                marker_colors=['#4CAF50', '#FF9800'])
     ])
     
     fig.update_layout(
-        title="Batch Efficiency Distribution",
+        title="バッチ効率の分布",
         height=300
     )
     

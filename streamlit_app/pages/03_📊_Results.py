@@ -26,7 +26,7 @@ from components.sidebar import render_sidebar
 
 # Page configuration
 st.set_page_config(
-    page_title="Results - Steel Cutting Optimizer",
+    page_title="結果 - 鋼板切断最適化システム",
     page_icon="📊",
     layout="wide"
 )
@@ -78,24 +78,24 @@ def main():
     # Header
     st.markdown("""
     <div style="background: linear-gradient(135deg, #4CAF50, #388E3C); color: white; padding: 2rem; border-radius: 12px; margin-bottom: 2rem;">
-        <h1 style="margin: 0; font-size: 2.5rem;">📊 Optimization Results</h1>
+        <h1 style="margin: 0; font-size: 2.5rem;">📊 最適化結果</h1>
         <p style="margin: 0.5rem 0 0 0; font-size: 1.1rem; opacity: 0.9;">
-            Interactive cutting plan visualization and detailed analysis
+            切断レイアウトの表示と詳細分析
         </p>
     </div>
     """, unsafe_allow_html=True)
     
     # Check if we have results
     if not st.session_state.optimization_results:
-        st.warning("⚠️ No optimization results found. Please run optimization first.")
-        if st.button("➡️ Go to Optimization"):
+        st.warning("⚠️ 最適化結果がありません。先に最適化を実行してください。")
+        if st.button("➡️ 最適化へ"):
             st.switch_page("pages/02_🎯_Optimization.py")
         return
     
     result = st.session_state.optimization_results
     
     # Main content tabs
-    tab1, tab2, tab3, tab4 = st.tabs(["📈 Overview", "📐 Cutting Plans", "📊 Analytics", "📄 Export"])
+    tab1, tab2, tab3, tab4 = st.tabs(["📈 概要", "📐 切断レイアウト", "📊 分析", "📄 エクスポート"])
     
     with tab1:
         render_results_overview(result)
@@ -111,7 +111,7 @@ def main():
 
 def render_results_overview(result: BatchOptimizationResult):
     """Render results overview"""
-    st.markdown("### 📈 Optimization Overview")
+    st.markdown("### 📈 最適化の概要")
     
     # Key metrics
     col1, col2, col3, col4, col5 = st.columns(5)
@@ -122,31 +122,31 @@ def render_results_overview(result: BatchOptimizationResult):
     low_eff_count = len(result.low_efficiency_results)
     
     with col1:
-        st.metric("Overall Efficiency", f"{result.overall_efficiency:.1%}")
+        st.metric("総合効率", f"{result.overall_efficiency:.1%}")
     
     with col2:
-        st.metric("Total Sheets", total_sheets)
+        st.metric("シート総数", total_sheets)
     
     with col3:
-        st.metric("Panels Processed", total_panels)
+        st.metric("処理パネル数", total_panels)
     
     with col4:
-        st.metric("High Efficiency", high_eff_count, help="Batches ≥70% efficiency")
+        st.metric("高効率バッチ数", high_eff_count, help="効率70%以上のバッチ数")
     
     with col5:
-        st.metric("Processing Time", f"{result.total_processing_time:.2f}s")
+        st.metric("処理時間", f"{result.total_processing_time:.2f}s")
     
     # Performance summary
-    st.markdown("#### 🎯 Performance Summary")
+    st.markdown("#### 🎯 結果サマリー")
     
     if high_eff_count > 0:
-        st.success(f"✅ **{high_eff_count}** material batch(es) achieved high efficiency (≥70%)")
+        st.success(f"✅ **{high_eff_count}** 件の材質バッチが高効率（70%以上）を達成しました")
     
     if low_eff_count > 0:
-        st.warning(f"⚠️ **{low_eff_count}** material batch(es) have low efficiency and may benefit from residual processing")
+        st.warning(f"⚠️ **{low_eff_count}** 件の材質バッチは効率が低く、残材処理で改善できる可能性があります")
     
     # Individual batch results
-    st.markdown("#### 📦 Batch Results by Material")
+    st.markdown("#### 📦 材質別バッチ結果")
     
     for batch_result in result.processing_results:
         efficiency_class = "high-efficiency" if batch_result.efficiency >= 0.7 else "low-efficiency"
@@ -158,20 +158,20 @@ def render_results_overview(result: BatchOptimizationResult):
             
             with col1:
                 st.markdown(f"### {batch_result.batch.material_type}")
-                st.text(f"{batch_result.batch.thickness}mm thick")
+                st.text(f"板厚 {batch_result.batch.thickness}mm")
             
             with col2:
-                st.metric("Efficiency", f"{batch_result.efficiency:.1%}")
-                st.metric("Algorithm", batch_result.algorithm_used)
+                st.metric("効率", f"{batch_result.efficiency:.1%}")
+                st.metric("アルゴリズム", batch_result.algorithm_used)
             
             with col3:
-                st.metric("Sheets Used", batch_result.total_sheets_used)
-                st.metric("Panel Types", len(batch_result.batch.panels))
+                st.metric("使用シート数", batch_result.total_sheets_used)
+                st.metric("パネル種類数", len(batch_result.batch.panels))
             
             with col4:
                 total_cost = sum(r.cost for r in batch_result.placement_results)
-                st.metric("Total Cost", f"¥{total_cost:,.0f}")
-                st.metric("Unplaced", len(batch_result.unplaced_panels))
+                st.metric("総コスト", f"¥{total_cost:,.0f}")
+                st.metric("未配置", len(batch_result.unplaced_panels))
             
             # Show algorithm details for user's case
             if (batch_result.batch.material_type == "SGCC" and 
@@ -180,36 +180,36 @@ def render_results_overview(result: BatchOptimizationResult):
                 
                 panel = batch_result.batch.panels[0]
                 if panel.cutting_width == 968 and panel.cutting_height == 712:
-                    st.info("🎯 **User's 968×712 case detected!** Successfully using SimpleMath optimization.")
+                    st.info("🎯 **968×712 のケースを検出しました。** SimpleMath で最適化しています。")
             
             st.markdown('</div>', unsafe_allow_html=True)
 
 def render_cutting_plans(result: BatchOptimizationResult):
     """Render interactive cutting plan visualizations"""
-    st.markdown("### 📐 Interactive Cutting Plans")
+    st.markdown("### 📐 切断レイアウト")
     
     # Material selector
     materials = [r.batch.material_type for r in result.processing_results]
     selected_material = st.selectbox(
-        "Select Material to View",
+        "表示する材質",
         options=materials,
-        help="Choose material to view detailed cutting plans"
+        help="切断レイアウトを表示する材質を選択します"
     )
     
     # Get selected batch result
     batch_result = next(r for r in result.processing_results if r.batch.material_type == selected_material)
     
     if not batch_result.placement_results:
-        st.info(f"No cutting plans available for {selected_material}")
+        st.info(f"{selected_material} の切断レイアウトはありません")
         return
     
     # Sheet selector
-    sheet_options = [f"Sheet {i+1}" for i in range(len(batch_result.placement_results))]
+    sheet_options = [f"シート {i+1}" for i in range(len(batch_result.placement_results))]
     selected_sheet_idx = st.selectbox(
-        "Select Sheet to View",
+        "表示するシート",
         options=range(len(sheet_options)),
         format_func=lambda x: sheet_options[x],
-        help="Choose specific sheet to visualize"
+        help="表示するシートを選択します"
     )
     
     placement = batch_result.placement_results[selected_sheet_idx]
@@ -218,35 +218,35 @@ def render_cutting_plans(result: BatchOptimizationResult):
     col1, col2, col3, col4 = st.columns(4)
     
     with col1:
-        st.metric("Sheet Size", f"{placement.sheet.width}×{placement.sheet.height}mm")
+        st.metric("シートサイズ", f"{placement.sheet.width}×{placement.sheet.height}mm")
     
     with col2:
-        st.metric("Panels Placed", len(placement.panels))
+        st.metric("配置パネル数", len(placement.panels))
     
     with col3:
-        st.metric("Efficiency", f"{placement.efficiency:.1%}")
+        st.metric("効率", f"{placement.efficiency:.1%}")
     
     with col4:
-        st.metric("Waste Area", f"{placement.waste_area:,.0f}mm²")
+        st.metric("端材面積", f"{placement.waste_area:,.0f}mm²")
     
     # Visualization
-    st.markdown("#### 📊 2D Cutting Plan Visualization")
+    st.markdown("#### 📊 切断レイアウト図")
     
     fig = create_cutting_plan_visualization(placement)
     st.plotly_chart(fig, use_container_width=True, height=600)
     
     # Panel details table
-    st.markdown("#### 📋 Panel Details")
+    st.markdown("#### 📋 パネル詳細")
     
     panel_data = []
     for i, placed_panel in enumerate(placement.panels):
         panel_data.append({
-            'Panel': i + 1,
-            'ID': placed_panel.panel.id,
-            'Position': f"({placed_panel.x:.0f}, {placed_panel.y:.0f})",
-            'Size': f"{placed_panel.actual_width:.0f}×{placed_panel.actual_height:.0f}mm",
-            'Rotated': "Yes" if placed_panel.rotated else "No",
-            'Area': f"{placed_panel.actual_width * placed_panel.actual_height:,.0f}mm²"
+            'No.': i + 1,
+            'パネルID': placed_panel.panel.id,
+            '位置': f"({placed_panel.x:.0f}, {placed_panel.y:.0f})",
+            'サイズ': f"{placed_panel.actual_width:.0f}×{placed_panel.actual_height:.0f}mm",
+            '回転': "あり" if placed_panel.rotated else "なし",
+            '面積': f"{placed_panel.actual_width * placed_panel.actual_height:,.0f}mm²"
         })
     
     df = pd.DataFrame(panel_data)
@@ -290,7 +290,7 @@ def create_cutting_plan_visualization(placement: PlacementResult):
         
         label = f"{placed_panel.panel.id}"
         if placed_panel.rotated:
-            label += " (R)"
+            label += " (回転)"
         
         fig.add_annotation(
             x=center_x,
@@ -305,9 +305,9 @@ def create_cutting_plan_visualization(placement: PlacementResult):
     
     # Update layout
     fig.update_layout(
-        title=f"Sheet {placement.sheet_id} - {placement.sheet.material} ({placement.sheet.width}×{placement.sheet.height}mm)",
-        xaxis_title="Width (mm)",
-        yaxis_title="Height (mm)",
+        title=f"シート {placement.sheet_id} - {placement.sheet.material} ({placement.sheet.width}×{placement.sheet.height}mm)",
+        xaxis_title="幅 (mm)",
+        yaxis_title="高さ (mm)",
         xaxis=dict(range=[0, placement.sheet.width], constrain="domain"),
         yaxis=dict(range=[0, placement.sheet.height], scaleanchor="x", scaleratio=1),
         showlegend=False,
@@ -316,7 +316,7 @@ def create_cutting_plan_visualization(placement: PlacementResult):
             dict(
                 x=placement.sheet.width/2,
                 y=-100,
-                text=f"Efficiency: {placement.efficiency:.1%} | Algorithm: {placement.algorithm}",
+                text=f"効率: {placement.efficiency:.1%} | アルゴリズム: {placement.algorithm}",
                 showarrow=False,
                 font=dict(size=12)
             )
@@ -327,7 +327,7 @@ def create_cutting_plan_visualization(placement: PlacementResult):
 
 def render_analytics(result: BatchOptimizationResult):
     """Render detailed analytics"""
-    st.markdown("### 📊 Detailed Analytics")
+    st.markdown("### 📊 詳細分析")
     
     # Efficiency comparison chart
     fig_efficiency = create_efficiency_comparison(result)
@@ -346,7 +346,7 @@ def render_analytics(result: BatchOptimizationResult):
         st.plotly_chart(fig_algo, use_container_width=True)
     
     # Detailed statistics
-    st.markdown("#### 📈 Performance Statistics")
+    st.markdown("#### 📈 材質別の統計")
     
     stats_data = []
     for batch_result in result.processing_results:
@@ -355,13 +355,13 @@ def render_analytics(result: BatchOptimizationResult):
         cost_per_m2 = batch_result.total_cost / (total_area / 1_000_000) if total_area > 0 else 0
         
         stats_data.append({
-            'Material': batch_result.batch.material_type,
-            'Efficiency (%)': f"{batch_result.efficiency:.1%}",
-            'Sheets Used': used_sheets,
-            'Total Cost (¥)': f"¥{batch_result.total_cost:,.0f}",
-            'Cost per m² (¥)': f"¥{cost_per_m2:,.0f}",
-            'Algorithm': batch_result.algorithm_used,
-            'Processing Time (s)': f"{batch_result.processing_time:.2f}"
+            '材質': batch_result.batch.material_type,
+            '効率 (%)': f"{batch_result.efficiency:.1%}",
+            '使用シート数': used_sheets,
+            '総コスト (¥)': f"¥{batch_result.total_cost:,.0f}",
+            'm²あたりコスト (¥)': f"¥{cost_per_m2:,.0f}",
+            'アルゴリズム': batch_result.algorithm_used,
+            '処理時間 (秒)': f"{batch_result.processing_time:.2f}"
         })
     
     stats_df = pd.DataFrame(stats_data)
@@ -383,13 +383,13 @@ def create_efficiency_comparison(result: BatchOptimizationResult):
     ])
     
     fig.update_layout(
-        title="Material Efficiency Comparison",
-        xaxis_title="Material Type",
-        yaxis_title="Efficiency (%)",
+        title="材質別効率の比較",
+        xaxis_title="材質",
+        yaxis_title="効率 (%)",
         height=400
     )
     
-    fig.add_hline(y=70, line_dash="dash", line_color="red", annotation_text="70% Target")
+    fig.add_hline(y=70, line_dash="dash", line_color="red", annotation_text="70% 目標")
     
     return fig
 
@@ -407,7 +407,7 @@ def create_cost_breakdown(result: BatchOptimizationResult):
     ])
     
     fig.update_layout(
-        title="Cost Distribution by Material",
+        title="材質別コストの内訳",
         height=400
     )
     
@@ -428,7 +428,7 @@ def create_algorithm_usage_chart(result: BatchOptimizationResult):
     ])
     
     fig.update_layout(
-        title="Algorithm Usage Distribution",
+        title="アルゴリズムの使用割合",
         height=400
     )
     
@@ -436,51 +436,51 @@ def create_algorithm_usage_chart(result: BatchOptimizationResult):
 
 def render_export_options(result: BatchOptimizationResult):
     """Render export options"""
-    st.markdown("### 📄 Export Options")
+    st.markdown("### 📄 エクスポート")
     
     col1, col2 = st.columns(2)
     
     with col1:
-        st.markdown("#### 📊 Export Data")
+        st.markdown("#### 📊 データのエクスポート")
         
         # JSON export
-        if st.button("📁 Export Full Results (JSON)"):
+        if st.button("📁 全結果をエクスポート (JSON)"):
             export_data = create_json_export(result)
             st.download_button(
-                label="💾 Download JSON",
+                label="💾 JSONをダウンロード",
                 data=json.dumps(export_data, indent=2, ensure_ascii=False),
                 file_name=f"cutting_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
                 mime="application/json"
             )
         
         # CSV summary export
-        if st.button("📈 Export Summary (CSV)"):
+        if st.button("📈 サマリーをエクスポート (CSV)"):
             csv_data = create_csv_summary(result)
             st.download_button(
-                label="📁 Download CSV",
-                data=csv_data,
+                label="📁 CSVをダウンロード",
+                data=csv_data.encode('utf-8-sig'),  # BOM so Excel reads the Japanese headers
                 file_name=f"cutting_summary_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
                 mime="text/csv"
             )
     
     with col2:
-        st.markdown("#### 🔧 Export Cutting Instructions")
+        st.markdown("#### 🔧 切断指示のエクスポート")
         
         # Cutting instructions
-        if st.button("📋 Generate Cutting Instructions"):
+        if st.button("📋 切断指示を作成"):
             instructions = create_cutting_instructions(result)
             st.download_button(
-                label="📄 Download Instructions",
+                label="📄 切断指示をダウンロード",
                 data=instructions,
                 file_name=f"cutting_instructions_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
                 mime="text/plain"
             )
         
         # Work order export
-        if st.button("📝 Generate Work Order"):
+        if st.button("📝 作業指示書を作成"):
             work_order = create_work_order(result)
             st.download_button(
-                label="📋 Download Work Order",
+                label="📋 作業指示書をダウンロード",
                 data=work_order,
                 file_name=f"work_order_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
                 mime="text/plain"
@@ -521,13 +521,13 @@ def create_csv_summary(result: BatchOptimizationResult) -> str:
     summary_data = []
     for br in result.processing_results:
         summary_data.append({
-            'Material': br.batch.material_type,
-            'Thickness_mm': br.batch.thickness,
-            'Efficiency_%': f"{br.efficiency:.1%}",
-            'Sheets_Used': br.total_sheets_used,
-            'Total_Cost_JPY': br.total_cost,
-            'Algorithm': br.algorithm_used,
-            'Processing_Time_sec': br.processing_time
+            '材質': br.batch.material_type,
+            '板厚(mm)': br.batch.thickness,
+            '効率(%)': f"{br.efficiency:.1%}",
+            '使用シート数': br.total_sheets_used,
+            '総コスト(円)': br.total_cost,
+            'アルゴリズム': br.algorithm_used,
+            '処理時間(秒)': br.processing_time
         })
     
     df = pd.DataFrame(summary_data)
@@ -536,27 +536,27 @@ def create_csv_summary(result: BatchOptimizationResult) -> str:
 def create_cutting_instructions(result: BatchOptimizationResult) -> str:
     """Create cutting instructions text"""
     instructions = []
-    instructions.append("STEEL CUTTING OPTIMIZATION RESULTS")
+    instructions.append("鋼板切断 最適化結果")
     instructions.append("=" * 50)
-    instructions.append(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    instructions.append(f"Overall Efficiency: {result.overall_efficiency:.1%}")
+    instructions.append(f"作成日時: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    instructions.append(f"総合効率: {result.overall_efficiency:.1%}")
     instructions.append("")
     
     for batch_result in result.processing_results:
-        instructions.append(f"MATERIAL: {batch_result.batch.material_type} ({batch_result.batch.thickness}mm)")
-        instructions.append(f"Algorithm: {batch_result.algorithm_used}")
-        instructions.append(f"Efficiency: {batch_result.efficiency:.1%}")
+        instructions.append(f"材質: {batch_result.batch.material_type} ({batch_result.batch.thickness}mm)")
+        instructions.append(f"アルゴリズム: {batch_result.algorithm_used}")
+        instructions.append(f"効率: {batch_result.efficiency:.1%}")
         instructions.append("-" * 30)
         
         for i, placement in enumerate(batch_result.placement_results):
-            instructions.append(f"Sheet {i+1}:")
-            instructions.append(f"  Size: {placement.sheet.width}x{placement.sheet.height}mm")
-            instructions.append(f"  Panels: {len(placement.panels)}")
+            instructions.append(f"シート {i+1}:")
+            instructions.append(f"  サイズ: {placement.sheet.width}x{placement.sheet.height}mm")
+            instructions.append(f"  パネル数: {len(placement.panels)}")
             
             for j, panel in enumerate(placement.panels):
-                rotation = " (ROTATED)" if panel.rotated else ""
-                instructions.append(f"    Panel {j+1}: {panel.panel.id} at ({panel.x:.0f},{panel.y:.0f}) "
-                                 f"size {panel.actual_width:.0f}x{panel.actual_height:.0f}mm{rotation}")
+                rotation = " (回転)" if panel.rotated else ""
+                instructions.append(f"    パネル {j+1}: {panel.panel.id} 位置 ({panel.x:.0f},{panel.y:.0f}) "
+                                 f"サイズ {panel.actual_width:.0f}x{panel.actual_height:.0f}mm{rotation}")
         
         instructions.append("")
     
@@ -565,30 +565,30 @@ def create_cutting_instructions(result: BatchOptimizationResult) -> str:
 def create_work_order(result: BatchOptimizationResult) -> str:
     """Create work order document"""
     work_order = []
-    work_order.append("STEEL CUTTING WORK ORDER")
+    work_order.append("鋼板切断 作業指示書")
     work_order.append("=" * 40)
-    work_order.append(f"Date: {datetime.now().strftime('%Y-%m-%d')}")
-    work_order.append(f"Order ID: WO-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    work_order.append(f"日付: {datetime.now().strftime('%Y-%m-%d')}")
+    work_order.append(f"指示書番号: WO-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     work_order.append("")
     
     total_sheets = sum(len(br.placement_results) for br in result.processing_results)
-    work_order.append(f"SUMMARY:")
-    work_order.append(f"  Total Sheets: {total_sheets}")
-    work_order.append(f"  Overall Efficiency: {result.overall_efficiency:.1%}")
+    work_order.append(f"概要:")
+    work_order.append(f"  シート総数: {total_sheets}")
+    work_order.append(f"  総合効率: {result.overall_efficiency:.1%}")
     work_order.append("")
     
-    work_order.append("MATERIALS REQUIRED:")
+    work_order.append("必要材料:")
     for batch_result in result.processing_results:
-        work_order.append(f"  - {batch_result.batch.material_type} {batch_result.batch.thickness}mm: {batch_result.total_sheets_used} sheets")
+        work_order.append(f"  - {batch_result.batch.material_type} {batch_result.batch.thickness}mm: {batch_result.total_sheets_used} 枚")
     
     work_order.append("")
-    work_order.append("CUTTING SEQUENCE:")
+    work_order.append("切断順序:")
     
     sheet_counter = 1
     for batch_result in result.processing_results:
-        work_order.append(f"\n{batch_result.batch.material_type} Processing:")
+        work_order.append(f"\n{batch_result.batch.material_type} の加工:")
         for placement in batch_result.placement_results:
-            work_order.append(f"  Sheet {sheet_counter}: {len(placement.panels)} panels - {placement.efficiency:.1%} efficiency")
+            work_order.append(f"  シート {sheet_counter}: パネル {len(placement.panels)} 枚 - 効率 {placement.efficiency:.1%}")
             sheet_counter += 1
     
     return "\n".join(work_order)

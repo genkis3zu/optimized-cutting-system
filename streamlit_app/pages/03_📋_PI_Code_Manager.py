@@ -15,6 +15,13 @@ sys.path.insert(0, str(project_root))
 
 from models.database_models import MaterialDatabase, PiCodeData
 
+# Page configuration (layout stays centered, as it was before app.py became the st.navigation router)
+st.set_page_config(
+    page_title="PIコード管理 - 鋼板切断最適化システム",
+    page_icon="📋",
+    layout="centered"
+)
+
 
 def initialize_database():
     """Initialize database if needed"""

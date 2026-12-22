@@ -22,7 +22,7 @@ def render_sidebar():
     
     with st.sidebar:
         # Header
-        st.markdown("### ⚙️ System Settings")
+        st.markdown("### ⚙️ システム設定")
         st.markdown("---")
         
         # Current panel summary
@@ -45,10 +45,10 @@ def render_sidebar():
 
 def render_panel_summary():
     """Render current panels summary"""
-    st.markdown("#### 📊 Current Panels")
+    st.markdown("#### 📊 登録済みパネル")
     
     if not st.session_state.panels:
-        st.info("No panels added yet")
+        st.info("パネルはまだ登録されていません")
         return
     
     summary = get_material_summary()
@@ -59,73 +59,73 @@ def render_panel_summary():
     
     col1, col2 = st.columns(2)
     with col1:
-        st.metric("Panel Types", total_panels)
+        st.metric("パネル種類数", total_panels)
     with col2:
-        st.metric("Total Pieces", total_quantity)
+        st.metric("総枚数", total_quantity)
     
     # Material breakdown
-    st.markdown("**By Material:**")
+    st.markdown("**材質別:**")
     for material, data in summary.items():
-        with st.expander(f"{material} ({data['panel_count']} types)"):
-            st.metric("Pieces", data['total_quantity'])
-            st.metric("Area", f"{data['total_area']:,.0f} mm²")
-            st.metric("Thickness", f"{data['thickness']} mm")
+        with st.expander(f"{material}（{data['panel_count']}種類）"):
+            st.metric("枚数", data['total_quantity'])
+            st.metric("面積", f"{data['total_area']:,.0f} mm²")
+            st.metric("板厚", f"{data['thickness']} mm")
 
 def render_optimization_settings():
     """Render optimization settings"""
-    st.markdown("#### 🎯 Optimization Settings")
+    st.markdown("#### 🎯 最適化設定")
     
     constraints = get_optimization_constraints()
     
     # Key settings
     kerf_width = st.slider(
-        "Kerf Width (mm)",
+        "切断代 (Kerf) (mm)",
         min_value=1.0,
         max_value=10.0,
         value=constraints.kerf_width,
         step=0.5,
-        help="Width of cutting blade"
+        help="切断刃による切りしろの幅です"
     )
     
     safety_margin = st.slider(
-        "Safety Margin (mm)", 
+        "安全マージン (mm)", 
         min_value=0.0,
         max_value=20.0,
         value=constraints.safety_margin,
         step=1.0,
-        help="Additional margin for safe cutting"
+        help="安全に切断するための追加の余裕です"
     )
     
     min_efficiency = st.slider(
-        "Min Efficiency Threshold",
+        "最低効率しきい値",
         min_value=0.4,
         max_value=0.9,
         value=constraints.min_efficiency_threshold,
         step=0.05,
         format="%.0f%%",
-        help="Minimum efficiency for high-quality results"
+        help="高効率と判定する最低効率です"
     )
     
     # Advanced settings toggle
-    show_advanced = st.checkbox("Show Advanced Settings", 
+    show_advanced = st.checkbox("詳細設定を表示", 
                                value=st.session_state.show_advanced_settings)
     st.session_state.show_advanced_settings = show_advanced
     
     if show_advanced:
         max_time = st.number_input(
-            "Max Processing Time (sec)",
+            "最大処理時間 (秒)",
             min_value=10,
             max_value=300,
             value=int(constraints.max_processing_time),
-            help="Maximum time for optimization"
+            help="最適化にかける最大時間です"
         )
         
         max_sheets = st.number_input(
-            "Max Sheets per Material",
+            "材質あたりの最大シート数",
             min_value=1,
             max_value=50,
             value=constraints.max_sheets_per_material,
-            help="Limit sheets per material type"
+            help="材質ごとに使用するシート数の上限です"
         )
     else:
         max_time = constraints.max_processing_time
@@ -142,26 +142,26 @@ def render_optimization_settings():
 
 def render_sheet_templates():
     """Render sheet template settings"""
-    st.markdown("#### 📐 Sheet Templates")
+    st.markdown("#### 📐 シートテンプレート")
     
     # Show current templates
     templates = st.session_state.sheet_templates
     
     selected_material = st.selectbox(
-        "Material to Configure",
+        "設定する材質",
         options=list(templates.keys()),
-        help="Select material to view/edit sheet template"
+        help="シートテンプレートを表示・編集する材質を選択します"
     )
     
     if selected_material:
         template = templates[selected_material]
         
-        with st.expander(f"{selected_material} Settings"):
+        with st.expander(f"{selected_material} の設定"):
             col1, col2 = st.columns(2)
             
             with col1:
                 new_width = st.number_input(
-                    "Width (mm)",
+                    "幅 (mm)",
                     min_value=500,
                     max_value=3000,
                     value=int(template.width),
@@ -169,7 +169,7 @@ def render_sheet_templates():
                 )
                 
                 new_thickness = st.selectbox(
-                    "Thickness (mm)",
+                    "板厚 (mm)",
                     options=get_cached_thickness_options(),
                     index=get_cached_thickness_options().index(template.thickness) if template.thickness in get_cached_thickness_options() else 5,
                     key=f"thickness_{selected_material}"
@@ -177,7 +177,7 @@ def render_sheet_templates():
             
             with col2:
                 new_height = st.number_input(
-                    "Height (mm)",
+                    "高さ (mm)",
                     min_value=1000,
                     max_value=6000,
                     value=int(template.height),
@@ -185,7 +185,7 @@ def render_sheet_templates():
                 )
                 
                 new_cost = st.number_input(
-                    "Cost per Sheet (¥)",
+                    "シート単価 (¥)",
                     min_value=1000,
                     max_value=50000,
                     value=int(template.cost_per_sheet),
@@ -194,7 +194,7 @@ def render_sheet_templates():
                 )
             
             # Update template if Apply button pressed
-            if st.button(f"Apply Changes to {selected_material}", key=f"apply_{selected_material}"):
+            if st.button(f"{selected_material} に変更を適用", key=f"apply_{selected_material}"):
                 from models.core_models import SteelSheet
                 
                 st.session_state.sheet_templates[selected_material] = SteelSheet(
@@ -204,33 +204,33 @@ def render_sheet_templates():
                     material=selected_material,
                     cost_per_sheet=new_cost
                 )
-                st.success(f"Updated {selected_material} template")
+                st.success(f"{selected_material} のテンプレートを更新しました")
                 st.rerun()
 
 def render_quick_actions():
     """Render quick action buttons"""
-    st.markdown("#### ⚡ Quick Actions")
+    st.markdown("#### ⚡ クイック操作")
     
     # Demo button
-    if st.button("🚀 Run 968×712 Demo", help="Test the system with user's example case"):
+    if st.button("🚀 968×712 デモを実行", help="968×712 のサンプルケースでシステムの動作を確認します"):
         st.session_state.demo_running = True
-        st.info("Demo started! Check main page for results.")
+        st.info("デモを開始しました。結果はホーム画面で確認してください。")
     
     # Clear all panels
-    if st.button("🗑️ Clear All Panels", help="Remove all panels from workspace"):
+    if st.button("🗑️ 全パネルを削除", help="登録済みのパネルをすべて削除します"):
         from utils.session_manager import clear_all_panels
         clear_all_panels()
-        st.success("All panels cleared!")
+        st.success("すべてのパネルを削除しました")
         st.rerun()
     
     # Export data
-    if st.button("💾 Export Session", help="Download current session data"):
+    if st.button("💾 セッションをエクスポート", help="現在のセッションデータをダウンロードします"):
         from utils.session_manager import export_session_data
         import json
         
         data = export_session_data()
         st.download_button(
-            label="📁 Download JSON",
+            label="📁 JSONをダウンロード",
             data=json.dumps(data, indent=2, ensure_ascii=False),
             file_name="cutting_optimizer_session.json",
             mime="application/json"
@@ -238,40 +238,40 @@ def render_quick_actions():
     
     # Processing history
     if st.session_state.processing_history:
-        st.markdown("#### 📈 Recent Optimizations")
+        st.markdown("#### 📈 最近の最適化")
         
         for i, entry in enumerate(reversed(st.session_state.processing_history[-3:])):  # Show last 3
-            with st.expander(f"Run {len(st.session_state.processing_history) - i}"):
-                st.metric("Panels", entry['panel_count'])
-                st.metric("Efficiency", f"{entry['efficiency']:.1%}")
-                st.metric("Processing Time", f"{entry['processing_time']:.2f}s")
+            with st.expander(f"実行 {len(st.session_state.processing_history) - i}"):
+                st.metric("パネル種類数", entry['panel_count'])
+                st.metric("効率", f"{entry['efficiency']:.1%}")
+                st.metric("処理時間", f"{entry['processing_time']:.2f}s")
     
     # System status
     st.markdown("---")
-    st.markdown("#### 🔧 System Status")
+    st.markdown("#### 🔧 システム状態")
     
     # Algorithm status
-    algorithm_status = "✅ SimpleMath + Complex"
-    st.success(f"**Algorithms:** {algorithm_status}")
+    algorithm_status = "✅ SimpleMath + ComplexAlgorithm"
+    st.success(f"**アルゴリズム:** {algorithm_status}")
     
     # Material mixing status  
-    mixing_status = "🚫 Disabled (Individual)"
-    st.info(f"**Material Mixing:** {mixing_status}")
+    mixing_status = "🚫 無効（材質ごとに個別処理）"
+    st.info(f"**材質の混在:** {mixing_status}")
     
     # Architecture status
-    architecture_status = "✅ Legacy-Free"
-    st.success(f"**Architecture:** {architecture_status}")
+    architecture_status = "✅ バージョン 2.0"
+    st.success(f"**システム:** {architecture_status}")
 
 def render_navigation_helper():
     """Render navigation helper in sidebar"""
     st.markdown("---")
-    st.markdown("#### 🧭 Navigation")
+    st.markdown("#### 🧭 ナビゲーション")
     
     pages = [
-        ("🏠 Home", "Overview and demo"),
-        ("🔧 Panel Input", "Add and manage panels"),
-        ("🎯 Optimization", "Run optimization process"),
-        ("📊 Results", "View cutting plans")
+        ("🏠 ホーム", "概要とデモ"),
+        ("🔧 パネル入力", "パネルの追加と管理"),
+        ("🎯 最適化", "最適化の実行"),
+        ("📊 結果", "切断レイアウトの確認")
     ]
     
     for page_name, description in pages:

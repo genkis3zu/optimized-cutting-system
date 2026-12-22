@@ -45,25 +45,25 @@ def test_page_renders(script):
 
 
 def test_home_demo_button():
-    at = click(run(str(APP_DIR / "app.py")), "Demo")
+    at = click(run(str(APP_DIR / "app.py")), "デモを実行")
     assert errors(at) == []
-    assert any("Demo completed" in s.value for s in at.success)
+    assert any("デモが完了" in s.value for s in at.success)
 
 
-@pytest.mark.parametrize("label", ["Add Row", "Add All Panels", "Export Session", "Clear All Panels"])
+@pytest.mark.parametrize("label", ["行を追加", "全パネルを追加", "セッションをエクスポート", "全パネルを削除"])
 def test_panel_input_buttons(label):
     assert errors(click(run(PANEL_INPUT), label)) == []
 
 
 def test_add_all_panels_fills_workspace():
-    at = click(run(PANEL_INPUT), "Add All Panels")
+    at = click(run(PANEL_INPUT), "全パネルを追加")
     assert len(at.session_state.panels) > 0
 
 
 def test_optimization_runs_and_stores_results():
     at = run(OPTIMIZATION, panels=[Panel("a", 968, 712, 12, "SGCC", 6.0)])
     assert errors(at) == []
-    at = click(at, "Start Optimization")
+    at = click(at, "最適化を開始")
     assert errors(at) == []
     assert at.session_state.optimization_results is not None
 

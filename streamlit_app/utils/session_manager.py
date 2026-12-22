@@ -89,7 +89,7 @@ def add_panel(panel: Panel) -> bool:
         st.session_state.panels.append(panel)
         return True
     except Exception as e:
-        st.error(f"Failed to add panel: {str(e)}")
+        st.error(f"パネルの追加に失敗しました: {str(e)}")
         return False
 
 def remove_panel(panel_id: str) -> bool:
@@ -101,7 +101,7 @@ def remove_panel(panel_id: str) -> bool:
         st.session_state.panels = [p for p in st.session_state.panels if p.id != panel_id]
         return True
     except Exception as e:
-        st.error(f"Failed to remove panel: {str(e)}")
+        st.error(f"パネルの削除に失敗しました: {str(e)}")
         return False
 
 def update_panel(panel_id: str, updated_panel: Panel) -> bool:
@@ -117,10 +117,10 @@ def update_panel(panel_id: str, updated_panel: Panel) -> bool:
                 st.session_state.panels[i] = updated_panel
                 return True
         
-        st.error(f"Panel {panel_id} not found")
+        st.error(f"パネル {panel_id} が見つかりません")
         return False
     except Exception as e:
-        st.error(f"Failed to update panel: {str(e)}")
+        st.error(f"パネルの更新に失敗しました: {str(e)}")
         return False
 
 def get_panels_by_material(material: str) -> List[Panel]:

@@ -20,7 +20,7 @@ from components.sidebar import render_sidebar
 
 # Page configuration with Material Design inspiration
 st.set_page_config(
-    page_title="Steel Cutting Optimizer",
+    page_title="鋼板切断最適化システム",
     page_icon="🔧",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -28,22 +28,20 @@ st.set_page_config(
         'Get Help': None,
         'Report a bug': None,
         'About': """
-        ## Steel Cutting Optimization System
+        ## 鋼板切断最適化システム
         
-        **Version 2.0** - Complete Redesign
+        **バージョン 2.0**
         
-        ### Key Features:
-        - ✅ Simple Mathematical Optimization (968x712 → 4 panels)
-        - ✅ Individual Material Processing (No mixing)
-        - ✅ Dynamic Efficiency Evaluation
-        - ✅ Real-time Visual Results
+        ### 主な機能
+        - ✅ 数式計算による最適化（968x712 → 1シート4枚）
+        - ✅ 材質ごとの個別処理（混在なし）
+        - ✅ 効率の評価
+        - ✅ 結果の図示
         
-        ### Architecture:
-        - **Phase 1**: Individual Material Processing
-        - **Phase 2**: Efficiency Evaluation  
-        - **Phase 3**: Residual Optimization (Future)
-        
-        Built with modern Streamlit best practices and Material Design principles.
+        ### 処理の流れ
+        - **フェーズ1**: 材質ごとの個別処理
+        - **フェーズ2**: 効率評価
+        - **フェーズ3**: 残材の最適化（今後対応）
         """
     }
 )
@@ -117,8 +115,8 @@ def load_custom_css():
     </style>
     """, unsafe_allow_html=True)
 
-def main():
-    """Main application function"""
+def home():
+    """Home page content"""
     
     # Initialize session state
     initialize_session_state()
@@ -132,9 +130,9 @@ def main():
     # Main header
     st.markdown("""
     <div class="main-header">
-        <h1 style="margin:0; font-size: 2.5rem;">🔧 Steel Cutting Optimizer</h1>
+        <h1 style="margin:0; font-size: 2.5rem;">🔧 鋼板切断最適化システム</h1>
         <p style="margin:0.5rem 0 0 0; font-size: 1.1rem; opacity: 0.9;">
-            Intelligent material-based optimization with simple math priority
+            材質ごとに最適化し、単純なケースは数式計算を優先します
         </p>
     </div>
     """, unsafe_allow_html=True)
@@ -143,76 +141,75 @@ def main():
     col1, col2, col3 = st.columns([2, 1, 1])
     
     with col1:
-        st.markdown("### Welcome to the Redesigned System")
+        st.markdown("### システム概要")
         st.markdown("""
-        This version prioritizes **simple mathematical calculations** for straightforward cases 
-        like the 968×712 panels (4 pieces per sheet), while using complex algorithms only when necessary.
+        968×712 パネル（1シート4枚）のような単純なケースは **数式計算** を優先し、
+        必要な場合のみ複雑なアルゴリズムを使用します。
         
-        **Key Improvements:**
-        - ✅ Individual material processing (no mixing)
-        - ✅ Simple math for obvious cases  
-        - ✅ Dynamic efficiency thresholds
-        - ✅ Clean legacy-free architecture
+        **主な特長:**
+        - ✅ 材質ごとの個別処理（混在なし）
+        - ✅ 単純なケースは数式で計算
+        - ✅ 効率しきい値による評価
         """)
     
     with col2:
         st.markdown('<div class="metric-container">', unsafe_allow_html=True)
         st.metric(
-            label="🎯 Optimization Strategy", 
-            value="Smart Selection",
-            help="Automatically chooses between simple math and complex algorithms"
+            label="🎯 最適化方式", 
+            value="自動選択",
+            help="数式計算と複雑なアルゴリズムを自動で使い分けます"
         )
         st.markdown('</div>', unsafe_allow_html=True)
         
     with col3:
         st.markdown('<div class="metric-container">', unsafe_allow_html=True)
         st.metric(
-            label="🏭 Material Handling", 
-            value="Individual",
-            help="Each material type processed separately (no mixing)"
+            label="🏭 材質の扱い", 
+            value="個別処理",
+            help="材質ごとに個別に処理します（混在なし）"
         )
         st.markdown('</div>', unsafe_allow_html=True)
     
     # Navigation instructions
     st.markdown("---")
-    st.markdown("### 📋 How to Use")
+    st.markdown("### 📋 使い方")
     
     nav_col1, nav_col2, nav_col3 = st.columns(3)
     
     with nav_col1:
         st.markdown("""
-        #### 1️⃣ Panel Input
-        Navigate to **Panel Input** page to:
-        - Add panels manually or import from CSV
-        - Set material types and thicknesses
-        - Configure cutting parameters
+        #### 1️⃣ パネル入力
+        **パネル入力** ページで行うこと:
+        - パネルを手入力、またはCSVから取り込み
+        - 材質と板厚を設定
+        - 切断パラメータを設定
         """)
     
     with nav_col2:
         st.markdown("""
-        #### 2️⃣ Optimization
-        Go to **Optimization** page to:
-        - Review material batches
-        - Run optimization with strategy selection
-        - Monitor processing in real-time
+        #### 2️⃣ 最適化
+        **最適化** ページで行うこと:
+        - 材質バッチを確認
+        - 最適化を実行
+        - 処理状況を確認
         """)
         
     with nav_col3:
         st.markdown("""
-        #### 3️⃣ Results
-        View **Results** page for:
-        - Interactive cutting plan visualization
-        - Efficiency analysis by material
-        - Export cutting instructions
+        #### 3️⃣ 結果
+        **結果** ページで確認できること:
+        - 切断レイアウトの表示
+        - 材質別の効率分析
+        - 切断指示のエクスポート
         """)
     
     # Demo section
-    if st.button("🚀 Run 968×712 Demo", type="primary", help="Test the user's example case"):
+    if st.button("🚀 968×712 デモを実行", type="primary", help="968×712 のサンプルケースを実行します"):
         run_demo()
 
 def run_demo():
     """Run the 968x712 demo case"""
-    with st.spinner("Running 968×712 demo optimization..."):
+    with st.spinner("968×712 デモの最適化を実行中..."):
         try:
             # Import and run the demo
             from models.core_models import Panel
@@ -237,36 +234,47 @@ def run_demo():
             if all_batches:
                 batch = all_batches[0]
                 
-                st.success("✅ Demo completed successfully!")
+                st.success("✅ デモが完了しました")
                 
                 col1, col2, col3, col4 = st.columns(4)
                 
                 with col1:
-                    st.metric("Algorithm", batch.algorithm_used)
+                    st.metric("アルゴリズム", batch.algorithm_used)
                 
                 with col2:  
-                    st.metric("Efficiency", f"{batch.efficiency:.1%}")
+                    st.metric("効率", f"{batch.efficiency:.1%}")
                 
                 with col3:
-                    st.metric("Sheets Used", batch.total_sheets_used)
+                    st.metric("使用シート数", batch.total_sheets_used)
                 
                 with col4:
                     panels_per_sheet = len(batch.placement_results[0].panels) if batch.placement_results else 0
-                    st.metric("Panels/Sheet", panels_per_sheet)
+                    st.metric("パネル数/シート", panels_per_sheet)
                 
                 if batch.placement_results:
-                    st.markdown("**First Sheet Layout:**")
+                    st.markdown("**1枚目のシートの配置:**")
                     for i, panel in enumerate(batch.placement_results[0].panels[:4]):  # Show first 4
-                        st.text(f"Panel {i+1}: position ({panel.x:.0f}, {panel.y:.0f}) size {panel.actual_width:.0f}×{panel.actual_height:.0f}mm")
+                        st.text(f"パネル {i+1}: 位置 ({panel.x:.0f}, {panel.y:.0f}) サイズ {panel.actual_width:.0f}×{panel.actual_height:.0f}mm")
                 
                 if panels_per_sheet == 4:
-                    st.success("🎯 **Perfect!** Achieved expected 4 panels per sheet as user requested")
+                    st.success("🎯 想定どおり、1シートあたり4枚を配置できました")
                 else:
-                    st.warning(f"⚠️ Got {panels_per_sheet} panels per sheet, expected 4")
+                    st.warning(f"⚠️ 1シートあたり {panels_per_sheet} 枚でした（想定: 4枚）")
                     
         except Exception as e:
-            st.error(f"Demo failed: {str(e)}")
-            st.info("Please ensure all required modules are available.")
+            st.error(f"デモの実行に失敗しました: {str(e)}")
+            st.info("必要なモジュールが利用できるか確認してください。")
+
+def main():
+    """Entrypoint: route between the home page and the page files under pages/"""
+    pages = [
+        st.Page(home, title="ホーム", icon="🏠", default=True),
+        st.Page("pages/01_🔧_Panel_Input.py", title="パネル入力", icon="🔧"),
+        st.Page("pages/02_🎯_Optimization.py", title="最適化", icon="🎯"),
+        st.Page("pages/03_📊_Results.py", title="結果", icon="📊"),
+        st.Page("pages/03_📋_PI_Code_Manager.py", title="PIコード管理", icon="📋"),
+    ]
+    st.navigation(pages).run()
 
 if __name__ == "__main__":
     main()
