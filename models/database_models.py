@@ -13,6 +13,12 @@ import csv
 from pathlib import Path
 
 
+# Paths are anchored to the project root so the database is the same file
+# whatever directory the app or a script is started from.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "materials.db"
+
+
 @dataclass
 class MaterialData:
     """
@@ -71,13 +77,10 @@ class PiCodeData:
         Returns:
             Tuple[expanded_w, expanded_h]: 展開W寸法, 展開H寸法
         """
+        # The plaster (プラスタ) and back plate (裏板) offsets describe separate
+        # parts and are not part of the steel panel's own expansion.
         expanded_w = finished_w + self.width_expansion
         expanded_h = finished_h + self.height_expansion
-
-        # Apply plaster adjustments if enabled
-        if self.plaster == 1:
-            expanded_w += self.plaster_w
-            expanded_h += self.plaster_h
 
         # Ensure minimum dimensions
         expanded_w = max(50.0, expanded_w)  # Minimum 50mm
@@ -92,9 +95,9 @@ class MaterialDatabase:
     材料とPIコードデータのデータベース管理
     """
 
-    def __init__(self, db_path: str = "data/materials.db"):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(exist_ok=True)
+    def __init__(self, db_path: Optional[str] = None):
+        self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_database()
 
     def _init_database(self):
@@ -602,12 +605,12 @@ class MaterialDatabase:
         }
 
         # Load materials
-        material_file = Path('sample_data/sizaidata.txt')
+        material_file = PROJECT_ROOT / 'sample_data' / 'sizaidata.txt'
         if material_file.exists():
             results['materials_loaded'] = self.load_materials_from_file(str(material_file))
 
         # Load PI codes
-        pi_file = Path('sample_data/pi.txt')
+        pi_file = PROJECT_ROOT / 'sample_data' / 'pi.txt'
         if pi_file.exists():
             results['pi_codes_loaded'] = self.load_pi_codes_from_file(str(pi_file))
 

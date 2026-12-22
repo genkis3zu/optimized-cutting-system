@@ -7,13 +7,33 @@ Material batch optimizer with simple math and algorithm selection
 
 import logging
 import time
-import math
-from typing import List, Optional, Tuple, Dict
+from typing import List, Optional, Tuple
 from dataclasses import dataclass
 
 from models.core_models import Panel, SteelSheet, PlacedPanel, PlacementResult, OptimizationType
 from models.batch_models import MaterialBatch, ProcessingResult, BatchStatus
-from models.optimization_models import OptimizationStrategy, PlacementMetrics
+
+
+# Tolerance for floating point comparisons of millimetre dimensions
+EPSILON = 1e-6
+
+
+@dataclass(frozen=True)
+class GridLayout:
+    """
+    Grid of identical cells on one sheet
+    1枚のシート上の同一サイズセルのグリッド
+    """
+    columns: int
+    rows: int
+    cell_width: float   # footprint on the sheet (after rotation)
+    cell_height: float
+    rotated: bool = False
+
+    @property
+    def capacity(self) -> int:
+        """Panels that fit on one sheet"""
+        return self.columns * self.rows
 
 
 class SimpleMathCalculator:
@@ -25,6 +45,81 @@ class SimpleMathCalculator:
     def __init__(self):
         self.logger = logging.getLogger(__name__)
 
+    def plan_layout(
+        self,
+        panel: Panel,
+        sheet: SteelSheet,
+        kerf_width: float = 3.0,
+        allow_rotation: Optional[bool] = None
+    ) -> Optional[GridLayout]:
+        """
+        Work out how panels of one size are laid out on a sheet
+        単一サイズパネルのシート上の並べ方を計算
+
+        The panel is kept in its given orientation when it fits; it is rotated
+        only when that is the only way to fit it and rotation is allowed.
+        Returns None when not even one panel fits.
+
+        Example: 968x712 panel on 1500x3100 sheet -> 1 column x 4 rows
+        例: 1500x3100シートに968x712パネル -> 1列 x 4行
+        """
+        if allow_rotation is None:
+            allow_rotation = panel.allow_rotation
+
+        layout = self._grid(panel.cutting_width, panel.cutting_height, sheet, kerf_width, rotated=False)
+        if layout is None and allow_rotation:
+            layout = self._grid(panel.cutting_height, panel.cutting_width, sheet, kerf_width, rotated=True)
+        return layout
+
+    def _grid(
+        self,
+        cell_width: float,
+        cell_height: float,
+        sheet: SteelSheet,
+        kerf_width: float,
+        rotated: bool
+    ) -> Optional[GridLayout]:
+        """Grid of cell_width x cell_height cells separated by the kerf, or None if none fits"""
+        columns = int((sheet.width + kerf_width + EPSILON) // (cell_width + kerf_width))
+        rows = int((sheet.height + kerf_width + EPSILON) // (cell_height + kerf_width))
+        if columns < 1 or rows < 1:
+            return None
+        return GridLayout(columns, rows, cell_width, cell_height, rotated)
+
+    def place_on_sheet(
+        self,
+        panels: List[Panel],
+        layout: GridLayout,
+        sheet: SteelSheet,
+        kerf_width: float,
+        sheet_id: int = 1
+    ) -> PlacementResult:
+        """
+        Place individual panels (at most layout.capacity) on one sheet, row by row
+        個別パネル（最大 layout.capacity 枚）を1枚のシートに行ごとに配置
+        """
+        if len(panels) > layout.capacity:
+            raise ValueError(f"{len(panels)} panels do not fit a layout of {layout.capacity}")
+
+        placed_panels = []
+        for index, panel in enumerate(panels):
+            row, column = divmod(index, layout.columns)
+            placed_panels.append(PlacedPanel(
+                panel=panel,
+                x=column * (layout.cell_width + kerf_width),
+                y=row * (layout.cell_height + kerf_width),
+                rotated=layout.rotated
+            ))
+
+        algorithm = "SimpleMath_VerticalStack" if layout.columns == 1 else "SimpleMath_Grid"
+        return PlacementResult(
+            sheet_id=sheet_id,
+            material_block=sheet.material,
+            sheet=sheet,
+            panels=placed_panels,
+            algorithm=algorithm
+        )
+
     def calculate_single_size_placement(
         self,
         panel: Panel,
@@ -32,168 +127,39 @@ class SimpleMathCalculator:
         kerf_width: float = 3.0
     ) -> Optional[PlacementResult]:
         """
-        Calculate placement for single size panels using mathematical approach
-        単一サイズパネルの配置を数学的アプローチで計算
+        Place up to panel.quantity panels of one size on a single sheet
+        単一サイズパネルを1枚のシートに最大 panel.quantity 枚配置
 
-        Example: 968x712 panel on 1500x3100 sheet
-        例: 1500x3100シートに968x712パネル
+        Returns None when the panel does not fit the sheet at all.
         """
-        cutting_w = panel.cutting_width
-        cutting_h = panel.cutting_height
-        sheet_w = sheet.width
-        sheet_h = sheet.height
+        layout = self.plan_layout(panel, sheet, kerf_width)
+        if layout is None:
+            return None
 
-        self.logger.info(f"Calculating placement for {cutting_w}x{cutting_h} on {sheet_w}x{sheet_h}")
-
-        # Case 1: Panel width matches sheet width exactly
-        if abs(cutting_w - sheet_w) <= 1.0:
-            return self._calculate_vertical_stack(panel, sheet, kerf_width)
-
-        # Case 2: Multiple panels fit in width (including single column)
-        panels_per_width = int((sheet_w + kerf_width) // (cutting_w + kerf_width))
-        if panels_per_width >= 1:
-            return self._calculate_grid_placement(panel, sheet, kerf_width, panels_per_width)
-
-        # Case 3: Check if rotation helps
-        if panel.allow_rotation:
-            if abs(cutting_h - sheet_w) <= 1.0:
-                rotated_panel = Panel(
-                    id=panel.id + "_rot",
-                    width=panel.height,
-                    height=panel.width,
-                    quantity=panel.quantity,
-                    material=panel.material,
-                    thickness=panel.thickness,
-                    allow_rotation=panel.allow_rotation,
-                    expanded_width=panel.expanded_height,
-                    expanded_height=panel.expanded_width
-                )
-                return self._calculate_vertical_stack(rotated_panel, sheet, kerf_width, rotated=True)
-
-        return None
-
-    def _calculate_vertical_stack(
-        self,
-        panel: Panel,
-        sheet: SteelSheet,
-        kerf_width: float,
-        rotated: bool = False
-    ) -> PlacementResult:
-        """
-        Calculate vertical stacking (panel width = sheet width)
-        垂直積み重ね計算（パネル幅 = シート幅）
-        """
-        cutting_h = panel.cutting_height
-        sheet_h = sheet.height
-
-        # Calculate how many panels fit vertically
-        panels_per_height = int((sheet_h + kerf_width) // (cutting_h + kerf_width))
-        max_panels = min(panels_per_height, panel.quantity)
-
-        # Create placed panels
-        placed_panels = []
-        for i in range(max_panels):
-            y_position = i * (cutting_h + kerf_width)
-            placed_panel = PlacedPanel(
-                panel=Panel(
-                    id=f"{panel.id}_{i+1}",
-                    width=panel.width,
-                    height=panel.height,
-                    quantity=1,
-                    material=panel.material,
-                    thickness=panel.thickness,
-                    expanded_width=panel.expanded_width,
-                    expanded_height=panel.expanded_height
-                ),
-                x=0.0,
-                y=y_position,
-                rotated=rotated
+        count = min(layout.capacity, panel.quantity)
+        individual_panels = [
+            Panel(
+                id=f"{panel.id}_{i+1}",
+                width=panel.width,
+                height=panel.height,
+                quantity=1,
+                material=panel.material,
+                thickness=panel.thickness,
+                priority=panel.priority,
+                allow_rotation=panel.allow_rotation,
+                block_order=panel.block_order,
+                pi_code=panel.pi_code,
+                expanded_width=panel.expanded_width,
+                expanded_height=panel.expanded_height
             )
-            placed_panels.append(placed_panel)
-
-        # Calculate efficiency
-        used_area = max_panels * panel.cutting_area
-        efficiency = used_area / sheet.area
-
-        self.logger.info(f"Vertical stack: {max_panels} panels, efficiency: {efficiency:.1%}")
-
-        return PlacementResult(
-            sheet_id=1,
-            material_block=panel.material,
-            sheet=sheet,
-            panels=placed_panels,
-            efficiency=efficiency,
-            algorithm="SimpleMath_VerticalStack",
-            processing_time=0.001  # Nearly instantaneous
+            for i in range(count)
+        ]
+        result = self.place_on_sheet(individual_panels, layout, sheet, kerf_width)
+        self.logger.info(
+            f"{result.algorithm}: {count} panels ({layout.columns}x{layout.rows}), "
+            f"efficiency: {result.efficiency:.1%}"
         )
-
-    def _calculate_grid_placement(
-        self,
-        panel: Panel,
-        sheet: SteelSheet,
-        kerf_width: float,
-        panels_per_width: int
-    ) -> PlacementResult:
-        """
-        Calculate grid placement for multiple panels
-        複数パネルのグリッド配置計算
-        """
-        cutting_w = panel.cutting_width
-        cutting_h = panel.cutting_height
-        sheet_h = sheet.height
-
-        # Calculate how many rows fit
-        panels_per_height = int((sheet_h + kerf_width) // (cutting_h + kerf_width))
-        max_panels_per_sheet = panels_per_width * panels_per_height
-        max_panels = min(max_panels_per_sheet, panel.quantity)
-
-        # Create placed panels in grid pattern
-        placed_panels = []
-        panel_count = 0
-
-        for row in range(panels_per_height):
-            if panel_count >= max_panels:
-                break
-            for col in range(panels_per_width):
-                if panel_count >= max_panels:
-                    break
-
-                x_position = col * (cutting_w + kerf_width)
-                y_position = row * (cutting_h + kerf_width)
-
-                placed_panel = PlacedPanel(
-                    panel=Panel(
-                        id=f"{panel.id}_{panel_count+1}",
-                        width=panel.width,
-                        height=panel.height,
-                        quantity=1,
-                        material=panel.material,
-                        thickness=panel.thickness,
-                        expanded_width=panel.expanded_width,
-                        expanded_height=panel.expanded_height
-                    ),
-                    x=x_position,
-                    y=y_position,
-                    rotated=False
-                )
-                placed_panels.append(placed_panel)
-                panel_count += 1
-
-        # Calculate efficiency
-        used_area = max_panels * panel.cutting_area
-        efficiency = used_area / sheet.area
-
-        self.logger.info(f"Grid placement: {max_panels} panels ({panels_per_width}x{panels_per_height}), efficiency: {efficiency:.1%}")
-
-        return PlacementResult(
-            sheet_id=1,
-            material_block=panel.material,
-            sheet=sheet,
-            panels=placed_panels,
-            efficiency=efficiency,
-            algorithm="SimpleMath_Grid",
-            processing_time=0.002  # Nearly instantaneous
-        )
+        return result
 
 
 class ComplexAlgorithmOptimizer:
@@ -211,17 +177,14 @@ class ComplexAlgorithmOptimizer:
         kerf_width: float = 3.0
     ) -> ProcessingResult:
         """
-        Optimize batch using more complex algorithms
-        より複雑なアルゴリズムを使用してバッチを最適化
+        Optimize a batch of mixed panel sizes, sheet by sheet
+        サイズ混在のバッチをシートごとに最適化
         """
-        # For now, implement a simple first-fit decreasing approach
-        # This can be expanded with more sophisticated algorithms later
-
         individual_panels = batch.get_individual_panels()
         individual_panels.sort(key=lambda p: p.cutting_area, reverse=True)
 
         placement_results = []
-        unplaced_panels = individual_panels.copy()
+        unplaced_panels = individual_panels
         sheet_id = 1
 
         while unplaced_panels:
@@ -231,29 +194,17 @@ class ComplexAlgorithmOptimizer:
 
             placement_results.append(result)
 
-            # Remove placed panels from unplaced list
-            placed_panel_ids = {panel.panel.id for panel in result.panels}
-            unplaced_panels = [panel for panel in unplaced_panels if panel.id not in placed_panel_ids]
+            # Track placed panels by object, not by id: ids are not guaranteed
+            # unique, and matching on them would drop every panel sharing one.
+            placed = {id(placed_panel.panel) for placed_panel in result.panels}
+            unplaced_panels = [panel for panel in unplaced_panels if id(panel) not in placed]
             sheet_id += 1
-
-        # Calculate overall efficiency
-        if placement_results:
-            total_placed_area = sum(
-                sum(panel.actual_width * panel.actual_height for panel in result.panels)
-                for result in placement_results
-            )
-            total_sheet_area = sum(result.sheet.area for result in placement_results)
-            efficiency = total_placed_area / total_sheet_area
-        else:
-            efficiency = 0.0
 
         return ProcessingResult(
             batch=batch,
             placement_results=placement_results,
-            efficiency=efficiency,
             unplaced_panels=unplaced_panels,
-            algorithm_used="ComplexAlgorithm_FirstFit",
-            processing_time=0.1  # Placeholder
+            algorithm_used="ComplexAlgorithm_FirstFit"
         )
 
     def _pack_single_sheet(
@@ -264,8 +215,11 @@ class ComplexAlgorithmOptimizer:
         sheet_id: int
     ) -> PlacementResult:
         """
-        Pack panels into a single sheet using simple first-fit
-        単一シートにパネルを単純first-fitで配置
+        Pack panels into a single sheet in rows (shelves), first fit
+        単一シートにパネルを行（棚）単位のfirst-fitで配置
+
+        Rows span the sheet width, so the result can always be cut with
+        edge-to-edge cuts: one cut per row, then one per panel within a row.
         """
         placed_panels = []
         current_x = 0.0
@@ -273,68 +227,47 @@ class ComplexAlgorithmOptimizer:
         row_height = 0.0
 
         for panel in panels:
-            # Check if panel fits in current position
-            cutting_w = panel.cutting_width
-            cutting_h = panel.cutting_height
+            orientation = self._fitting_orientation(panel, current_x, current_y, sheet)
 
-            # Try normal orientation
-            if self._fits_at_position(current_x, current_y, cutting_w, cutting_h, sheet, kerf_width):
-                placed_panel = PlacedPanel(
-                    panel=panel,
-                    x=current_x,
-                    y=current_y,
-                    rotated=False
-                )
-                placed_panels.append(placed_panel)
-                current_x += cutting_w + kerf_width
-                row_height = max(row_height, cutting_h)
-                continue
+            if orientation is None and row_height > 0:
+                # Does not fit in the current row: try the start of a new one
+                next_y = current_y + row_height + kerf_width
+                orientation = self._fitting_orientation(panel, 0.0, next_y, sheet)
+                if orientation is not None:
+                    current_x, current_y, row_height = 0.0, next_y, 0.0
 
-            # Try rotated orientation if allowed
-            if panel.allow_rotation and self._fits_at_position(current_x, current_y, cutting_h, cutting_w, sheet, kerf_width):
-                placed_panel = PlacedPanel(
-                    panel=panel,
-                    x=current_x,
-                    y=current_y,
-                    rotated=True
-                )
-                placed_panels.append(placed_panel)
-                current_x += cutting_h + kerf_width
-                row_height = max(row_height, cutting_w)
-                continue
+            if orientation is None:
+                continue  # Left for the next sheet
 
-            # Move to next row
-            current_x = 0.0
-            current_y += row_height + kerf_width
-            row_height = 0.0
-
-            # Try again in new row
-            if self._fits_at_position(current_x, current_y, cutting_w, cutting_h, sheet, kerf_width):
-                placed_panel = PlacedPanel(
-                    panel=panel,
-                    x=current_x,
-                    y=current_y,
-                    rotated=False
-                )
-                placed_panels.append(placed_panel)
-                current_x += cutting_w + kerf_width
-                row_height = cutting_h
-
-        # Calculate efficiency
-        if placed_panels:
-            used_area = sum(panel.actual_width * panel.actual_height for panel in placed_panels)
-            efficiency = used_area / sheet.area
-        else:
-            efficiency = 0.0
+            width, height, rotated = orientation
+            placed_panels.append(PlacedPanel(panel=panel, x=current_x, y=current_y, rotated=rotated))
+            current_x += width + kerf_width
+            row_height = max(row_height, height)
 
         return PlacementResult(
             sheet_id=sheet_id,
             material_block=sheet.material,
             sheet=sheet,
             panels=placed_panels,
-            efficiency=efficiency,
             algorithm="ComplexAlgorithm_FirstFit"
         )
+
+    def _fitting_orientation(
+        self,
+        panel: Panel,
+        x: float,
+        y: float,
+        sheet: SteelSheet
+    ) -> Optional[Tuple[float, float, bool]]:
+        """First orientation (width, height, rotated) of the panel that fits at (x, y)"""
+        orientations = [(panel.cutting_width, panel.cutting_height, False)]
+        if panel.allow_rotation:
+            orientations.append((panel.cutting_height, panel.cutting_width, True))
+
+        for width, height, rotated in orientations:
+            if self._fits_at_position(x, y, width, height, sheet):
+                return width, height, rotated
+        return None
 
     def _fits_at_position(
         self,
@@ -342,12 +275,11 @@ class ComplexAlgorithmOptimizer:
         y: float,
         width: float,
         height: float,
-        sheet: SteelSheet,
-        kerf_width: float
+        sheet: SteelSheet
     ) -> bool:
         """Check if panel fits at given position"""
-        return (x + width <= sheet.width and
-                y + height <= sheet.height)
+        return (x + width <= sheet.width + EPSILON and
+                y + height <= sheet.height + EPSILON)
 
 
 class MaterialBatchOptimizer:
@@ -399,77 +331,38 @@ class MaterialBatchOptimizer:
         kerf_width: float
     ) -> ProcessingResult:
         """
-        Optimize batch using simple mathematical calculations
-        単純数学計算を使用してバッチを最適化
+        Optimize a batch whose panels all share one cutting size
+        切断サイズが1種類のバッチを単純計算で最適化
+
+        The batch may hold several panel rows (e.g. separate orders) as long
+        as they have the same cutting size.
         """
-        if len(batch.panels) != 1:
-            raise ValueError("Simple math optimization requires single panel type")
+        if batch.unique_sizes != 1:
+            raise ValueError("Simple math optimization requires a single panel size")
 
-        panel = batch.panels[0]
+        individual_panels = batch.get_individual_panels()
+        allow_rotation = all(panel.allow_rotation for panel in batch.panels)
+        layout = self.simple_calculator.plan_layout(
+            batch.panels[0], batch.sheet_template, kerf_width, allow_rotation
+        )
+
         placement_results = []
-        remaining_quantity = panel.quantity
-        sheet_id = 1
+        unplaced_panels = individual_panels
 
-        while remaining_quantity > 0:
-            # Create panel with remaining quantity for calculation
-            current_panel = Panel(
-                id=panel.id,
-                width=panel.width,
-                height=panel.height,
-                quantity=remaining_quantity,
-                material=panel.material,
-                thickness=panel.thickness,
-                allow_rotation=panel.allow_rotation,
-                expanded_width=panel.expanded_width,
-                expanded_height=panel.expanded_height
-            )
-
-            result = self.simple_calculator.calculate_single_size_placement(
-                current_panel, batch.sheet_template, kerf_width
-            )
-
-            if not result:
-                break  # Cannot place any more panels
-
-            result.sheet_id = sheet_id
-            placement_results.append(result)
-
-            placed_count = len(result.panels)
-            remaining_quantity -= placed_count
-            sheet_id += 1
-
-        # Calculate overall metrics
-        if placement_results:
-            total_placed_area = sum(
-                sum(panel.actual_width * panel.actual_height for panel in result.panels)
-                for result in placement_results
-            )
-            total_sheet_area = sum(result.sheet.area for result in placement_results)
-            efficiency = total_placed_area / total_sheet_area
-            total_placed = sum(len(result.panels) for result in placement_results)
-        else:
-            efficiency = 0.0
-            total_placed = 0
-
-        # Create unplaced panels if any remain
-        unplaced_panels = []
-        if remaining_quantity > 0:
-            unplaced_panels.append(Panel(
-                id=f"{panel.id}_unplaced",
-                width=panel.width,
-                height=panel.height,
-                quantity=remaining_quantity,
-                material=panel.material,
-                thickness=panel.thickness,
-                expanded_width=panel.expanded_width,
-                expanded_height=panel.expanded_height
-            ))
+        if layout is not None:
+            unplaced_panels = []
+            for start in range(0, len(individual_panels), layout.capacity):
+                placement_results.append(self.simple_calculator.place_on_sheet(
+                    individual_panels[start:start + layout.capacity],
+                    layout,
+                    batch.sheet_template,
+                    kerf_width,
+                    sheet_id=len(placement_results) + 1
+                ))
 
         return ProcessingResult(
             batch=batch,
             placement_results=placement_results,
-            efficiency=efficiency,
             unplaced_panels=unplaced_panels,
-            algorithm_used="SimpleMath",
-            processing_time=0.01  # Very fast
+            algorithm_used="SimpleMath"
         )

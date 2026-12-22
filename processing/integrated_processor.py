@@ -16,10 +16,9 @@ from pathlib import Path
 
 from models.database_models import MaterialDatabase
 from models.core_models import Panel, SteelSheet
-from models.batch_models import MaterialBatch, BatchOptimizationResult, ProcessingResult
-from processing.dimension_processor import DimensionProcessor, DimensionInput, ProcessedPanel
+from models.batch_models import BatchOptimizationResult
+from processing.dimension_processor import DimensionProcessor, DimensionInput
 from processing.phase1_individual import IndividualMaterialProcessor
-from core.batch_optimizer import MaterialBatchOptimizer
 
 
 @dataclass
@@ -40,20 +39,24 @@ class IntegratedProcessingResult:
 
 class IntegratedProcessor:
     """
-    Integrated processor implementing the complete workflow with zero kerf/safety margins
-    kerfやsafety cutを0とした完全ワークフローの統合プロセッサ
+    Integrated processor implementing the complete workflow
+    完全ワークフローの統合プロセッサ
+
+    kerf_width defaults to 0 (user specified: kerfやsafety cutは考慮しなくて良いです。0でOKです。);
+    pass another value to account for the cut width.
     """
 
-    def __init__(self, db_path: str = "data/materials.db"):
+    def __init__(
+        self,
+        db_path: Optional[str] = None,
+        kerf_width: float = 0.0,
+        sheet_templates: Optional[Dict[str, SteelSheet]] = None
+    ):
         self.db = MaterialDatabase(db_path)
         self.dimension_processor = DimensionProcessor(self.db)
-        self.individual_processor = IndividualMaterialProcessor()
-        self.batch_optimizer = MaterialBatchOptimizer()
+        self.individual_processor = IndividualMaterialProcessor(sheet_templates)
         self.logger = logging.getLogger(__name__)
-
-        # User specified: kerfやsafety cutは考慮しなくて良いです。0でOKです。
-        self.kerf_width = 0.0
-        self.safety_margin = 0.0
+        self.kerf_width = kerf_width
 
     def process_complete_workflow(self, input_data: List[DimensionInput]) -> IntegratedProcessingResult:
         """
@@ -63,8 +66,7 @@ class IntegratedProcessor:
         Processing steps:
         1. Input data validation and PI code dimension expansion
         2. Material-based batching and individual optimization
-        3. Efficiency evaluation and residual material identification
-        4. Combined optimization for improved yield
+        3. Efficiency evaluation (high / low efficiency batches)
         """
         start_time = time.time()
 
@@ -81,24 +83,28 @@ class IntegratedProcessor:
         if not panels:
             self.logger.error("No valid panels after dimension processing")
             return IntegratedProcessingResult(
-                input_summary={'error': 'No valid panels after dimension processing'},
+                input_summary={
+                    'error': 'No valid panels after dimension processing',
+                    'total_input_items': dimension_summary['total_panels'],
+                    'valid_panels': 0,
+                    'errors': len(dimension_summary['errors'])
+                },
                 dimension_processing_summary=dimension_summary,
                 individual_optimization_result=BatchOptimizationResult(),
                 processing_time=time.time() - start_time
             )
 
         # Step 3: Individual material optimization (Phase 1)
-        individual_result = self.individual_processor.process_all_materials(panels)
+        individual_result = self.individual_processor.process_all_materials(panels, self.kerf_width)
         individual_result.classify_results()
 
         self.logger.info(f"Individual optimization: {len(individual_result.high_efficiency_results)} high efficiency, "
                         f"{len(individual_result.low_efficiency_results)} low efficiency batches")
 
-        # Step 4: Residual material combination optimization if needed
+        # Step 4: Residual material combination is not implemented yet. Every panel is
+        # placed exactly once by step 3; re-running the same optimizer on the
+        # low-efficiency sheets would only place those panels a second time.
         residual_result = None
-        if individual_result.low_efficiency_results:
-            residual_result = self._optimize_residual_materials(individual_result.low_efficiency_results)
-            self.logger.info(f"Residual optimization completed with {residual_result.overall_efficiency:.1%} efficiency")
 
         # Step 5: Calculate overall metrics
         overall_result = self._calculate_overall_metrics(
@@ -110,44 +116,6 @@ class IntegratedProcessor:
 
         self.logger.info(f"Integrated processing completed in {processing_time:.2f}s")
         return overall_result
-
-    def _optimize_residual_materials(self, low_efficiency_results: List[ProcessingResult]) -> BatchOptimizationResult:
-        """
-        Optimize residual materials from low efficiency results
-        低効率結果からの余り材最適化
-        """
-        # Extract unplaced panels and create combined batches
-        all_unplaced_panels = []
-
-        for result in low_efficiency_results:
-            all_unplaced_panels.extend(result.unplaced_panels)
-
-            # Also extract panels from low efficiency placements that could be re-optimized
-            for placement_result in result.placement_results:
-                if placement_result.efficiency < 0.6:  # Very low efficiency
-                    # Extract panels for re-optimization
-                    for placed_panel in placement_result.panels:
-                        panel = Panel(
-                            id=placed_panel.panel.id + "_reopt",
-                            width=placed_panel.panel.width,
-                            height=placed_panel.panel.height,
-                            quantity=1,
-                            material=placed_panel.panel.material,
-                            thickness=placed_panel.panel.thickness,
-                            priority=placed_panel.panel.priority,
-                            allow_rotation=placed_panel.panel.allow_rotation,
-                            block_order=placed_panel.panel.block_order,
-                            pi_code=placed_panel.panel.pi_code,
-                            expanded_width=placed_panel.panel.expanded_width,
-                            expanded_height=placed_panel.panel.expanded_height
-                        )
-                        all_unplaced_panels.append(panel)
-
-        if not all_unplaced_panels:
-            return BatchOptimizationResult()
-
-        # Re-process with combined approach
-        return self.individual_processor.process_all_materials(all_unplaced_panels)
 
     def _calculate_overall_metrics(
         self,
@@ -204,19 +172,6 @@ class IntegratedProcessor:
             overall_efficiency=overall_efficiency,
             total_sheets_used=total_sheets,
             total_waste_reduction=waste_reduction
-        )
-
-    def create_standard_sheet_template(self, material_type: str, thickness: float) -> SteelSheet:
-        """
-        Create standard sheet template (1500x3100mm)
-        標準シートテンプレート作成（1500x3100mm）
-        """
-        return SteelSheet(
-            width=1500.0,
-            height=3100.0,
-            thickness=thickness,
-            material=material_type,
-            cost_per_sqm=100.0  # Default cost
         )
 
     def process_csv_input(self, csv_data: List[Dict[str, str]]) -> IntegratedProcessingResult:

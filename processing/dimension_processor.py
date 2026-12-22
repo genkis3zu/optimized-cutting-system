@@ -45,6 +45,16 @@ class ProcessedPanel:
     processing_notes: List[str]
 
 
+@dataclass
+class RejectedInput:
+    """
+    Input row that could not be turned into a panel
+    パネルに変換できなかった入力行
+    """
+    input_data: DimensionInput
+    reason: str
+
+
 class DimensionProcessor:
     """
     Process panel dimensions with PI code expansion
@@ -54,6 +64,8 @@ class DimensionProcessor:
     def __init__(self, db: MaterialDatabase):
         self.db = db
         self.logger = logging.getLogger(__name__)
+        # Rows rejected by the most recent process_input_data() call
+        self.rejected_inputs: List[RejectedInput] = []
 
     def process_input_data(self, input_data: List[DimensionInput]) -> List[ProcessedPanel]:
         """
@@ -65,8 +77,12 @@ class DimensionProcessor:
         2. Calculate expanded dimensions
         3. Validate material compatibility
         4. Create Panel objects with expanded dimensions
+
+        Rows that cannot be processed are skipped and recorded in
+        self.rejected_inputs; they never abort the other rows.
         """
         processed_panels = []
+        self.rejected_inputs = []
 
         for input_item in input_data:
             processed = self._process_single_input(input_item)
@@ -74,6 +90,11 @@ class DimensionProcessor:
                 processed_panels.append(processed)
 
         return processed_panels
+
+    def _reject(self, input_item: DimensionInput, reason: str) -> None:
+        """Record a rejected input row"""
+        self.logger.error(f"Panel {input_item.panel_id} rejected: {reason}")
+        self.rejected_inputs.append(RejectedInput(input_data=input_item, reason=reason))
 
     def _process_single_input(self, input_item: DimensionInput) -> Optional[ProcessedPanel]:
         """Process single input item"""
@@ -111,29 +132,32 @@ class DimensionProcessor:
 
         # Validate dimensions
         if expanded_w < 50 or expanded_h < 50:
-            self.logger.error(f"Panel {input_item.panel_id}: Dimensions too small ({expanded_w}x{expanded_h})")
-            notes.append("ERROR: Dimensions below 50mm minimum")
+            self._reject(input_item, f"Dimensions below 50mm minimum ({expanded_w}x{expanded_h})")
             return None
 
         if expanded_w > 1500 or expanded_h > 3100:
             self.logger.warning(f"Panel {input_item.panel_id}: Large dimensions ({expanded_w}x{expanded_h})")
             notes.append("WARNING: Dimensions exceed standard sheet size")
 
-        # Create Panel object
-        panel = Panel(
-            id=input_item.panel_id,
-            width=input_item.finished_width,
-            height=input_item.finished_height,
-            quantity=input_item.quantity,
-            material=input_item.material_type,
-            thickness=input_item.thickness,
-            priority=input_item.priority,
-            allow_rotation=True,  # Enable rotation by default
-            block_order=input_item.block_order,
-            pi_code=input_item.pi_code,
-            expanded_width=expanded_w,
-            expanded_height=expanded_h
-        )
+        # Create Panel object (Panel validates its own size and quantity limits)
+        try:
+            panel = Panel(
+                id=input_item.panel_id,
+                width=input_item.finished_width,
+                height=input_item.finished_height,
+                quantity=input_item.quantity,
+                material=input_item.material_type,
+                thickness=input_item.thickness,
+                priority=input_item.priority,
+                allow_rotation=True,  # Enable rotation by default
+                block_order=input_item.block_order,
+                pi_code=input_item.pi_code,
+                expanded_width=expanded_w,
+                expanded_height=expanded_h
+            )
+        except ValueError as e:
+            self._reject(input_item, str(e))
+            return None
 
         return ProcessedPanel(
             input_data=input_item,
@@ -204,7 +228,7 @@ class DimensionProcessor:
         処理結果の検証とサマリー生成
         """
         summary = {
-            'total_panels': len(processed_panels),
+            'total_panels': len(processed_panels) + len(self.rejected_inputs),
             'valid_panels': 0,
             'panels_with_pi_expansion': 0,
             'panels_with_material_data': 0,
@@ -236,6 +260,9 @@ class DimensionProcessor:
                     summary['warnings'].append(f"{processed.panel.id}: {note}")
                 elif 'ERROR' in note:
                     summary['errors'].append(f"{processed.panel.id}: {note}")
+
+        for rejected in self.rejected_inputs:
+            summary['errors'].append(f"{rejected.input_data.panel_id}: {rejected.reason}")
 
         return summary
 

@@ -38,9 +38,8 @@ def main():
     print("=" * 60)
 
     # Create database
-    db_path = "data/materials.db"
-    db = MaterialDatabase(db_path)
-    logger.info(f"Database initialized at: {db_path}")
+    db = MaterialDatabase()
+    logger.info(f"Database initialized at: {db.db_path}")
 
     # Load sample data
     results = db.initialize_from_sample_data()
@@ -79,7 +78,7 @@ def main():
             print(f"    - {pi_code}: Not found")
 
     print(f"\nDatabase is ready for use!")
-    print(f"Database file: {Path(db_path).absolute()}")
+    print(f"Database file: {Path(db.db_path).absolute()}")
 
 
 if __name__ == "__main__":
