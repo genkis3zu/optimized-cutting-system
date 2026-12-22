@@ -28,6 +28,7 @@ class DimensionInput:
     thickness: float
     priority: int = 1
     block_order: int = 1
+    color: str = ""            # 色（指定があれば）
 
 
 @dataclass
@@ -153,7 +154,8 @@ class DimensionProcessor:
                 block_order=input_item.block_order,
                 pi_code=input_item.pi_code,
                 expanded_width=expanded_w,
-                expanded_height=expanded_h
+                expanded_height=expanded_h,
+                color=input_item.color
             )
         except ValueError as e:
             self._reject(input_item, str(e))

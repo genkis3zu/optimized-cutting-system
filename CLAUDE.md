@@ -90,6 +90,7 @@ The system implements multiple 2D bin packing algorithms with guillotine cut con
   - `views/`: Panel Input, Materials, Optimization, Results, PI Code Manager (registered in `app.py` via `st.navigation`; not named `pages/` so Streamlit does not auto-discover them)
   - `components/sidebar.py`: Sidebar (settings, sheet templates, quick actions)
   - `utils/session_manager.py`: Session state helpers
+  - `utils/material_tables.py`: Validation of the Materials page's tables (no Streamlit calls, unit-tested)
 
 - **models/**: Dataclasses used by the app
   - `core_models.py`: Panel, SteelSheet, PlacedPanel, PlacementResult
@@ -120,6 +121,7 @@ Chosen on the Optimization page (`core/batch_optimizer.py`):
 - Stock sheets live in the `materials` table of `data/materials.db` (edited on the Materials page). Rows with `enabled = 1` are candidates.
 - A material batch is cut from the candidates whose material and thickness match the panels (names compared loosely: KW-90 = KW90). Without a match the sidebar's sheet template is used (default 1500×3100).
 - For every new sheet the optimizer tries each candidate and keeps the best one: least waste (歩留まり優先) or most panels (枚数優先).
+- Orders name a colour (色), not a material. `material_aliases` in `data/materials.db` (edited on the Materials page, 色と材質の対応) maps a colour to the material it is cut from, e.g. KWN-20 → SE/E8. `processing.input_parser.resolve_material` applies it; the panel keeps the colour in `Panel.color` and `Panel.material` is the stock material.
 - Tests must not write to `data/materials.db`: the smoke tests run the app against a temporary copy.
 
 ### Data Flow

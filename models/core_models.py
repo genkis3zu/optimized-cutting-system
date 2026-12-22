@@ -32,6 +32,9 @@ class Panel:
     expanded_width: Optional[float] = None
     expanded_height: Optional[float] = None
 
+    # 色 / Colour the order names (e.g. KWN-20). `material` is the stock material it is cut from.
+    color: str = ""
+
     def __post_init__(self):
         """Validate panel dimensions after initialization"""
         self.validate_size()

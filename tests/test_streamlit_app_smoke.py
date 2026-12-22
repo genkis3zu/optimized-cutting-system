@@ -245,3 +245,52 @@ def test_material_database_edits(app_database):
 
     assert app_database.delete_materials(["TEST001"]) == 1
     assert app_database.get_material_by_code("TEST001") is None
+
+
+class TestColorToMaterialTable:
+    """色と材質の対応 on the material page and its effect on panels."""
+
+    GRID = [{"id": "556940-86893", "width": 892, "height": 471, "quantity": 2, "material": "KWN-20",
+             "thickness": 0.5, "priority": 5, "rotation": True, "pi_code": "77134100"}]
+
+    def test_colour_typed_as_material_is_replaced_when_the_panel_is_registered(self):
+        at = click(run(PANEL_INPUT, panel_grid=self.GRID), "全パネルを追加")
+        assert errors(at) == []
+        panel = at.session_state.panels[0]
+        assert (panel.material, panel.color) == ("SE/E8", "KWN-20")
+
+    def test_panels_follow_a_mapping_added_later(self, app_database):
+        app_database.save_material_aliases({})
+        at = click(run(PANEL_INPUT, panel_grid=self.GRID), "全パネルを追加")
+        panel = at.session_state.panels[0]
+        assert (panel.material, panel.color) == ("KWN-20", "")
+
+        app_database.save_material_aliases({"KWN-20": "SE/E8"})
+        at = run(OPTIMIZATION, panels=[panel],
+                 optimization_constraints=OptimizationConstraints(kerf_width=0.0))
+        assert errors(at) == []
+        assert (at.session_state.panels[0].material, at.session_state.panels[0].color) == ("SE/E8", "KWN-20")
+        at = click(at, "最適化を開始")
+        sheets = [sheet.sheet for batch in at.session_state.optimization_results.processing_results
+                  for sheet in batch.placement_results]
+        assert sheets and all(sheet.material == "SE/E8" for sheet in sheets)
+
+    def test_saving_the_table_without_edits_changes_nothing(self, app_database):
+        at = click(run(MATERIALS), "対応表を保存")
+        assert errors(at) == []
+        assert app_database.get_material_aliases() == {"KWN-20": "SE/E8"}
+
+    def test_results_table_shows_the_colour(self):
+        panels = [Panel("lux", 892, 471, 2, "SE/E8", 0.5, color="KWN-20")]
+        result = IndividualMaterialProcessor().process_all_materials(panels, kerf_width=0.0)
+        at = run(RESULTS, panels=panels, optimization_results=result)
+        assert errors(at) == []
+        per_panel = at.dataframe[1].value
+        assert (per_panel.iloc[0]["色"], per_panel.iloc[0]["材質"]) == ("KWN-20", "SE/E8")
+
+
+def test_material_alias_table_is_replaced_as_a_whole(app_database):
+    app_database.save_material_aliases({"A-1": "KW90", "B-2": "SE/E8"})
+    assert app_database.get_material_aliases() == {"A-1": "KW90", "B-2": "SE/E8"}
+    app_database.save_material_aliases({"B-2": "KW90"})
+    assert app_database.get_material_aliases() == {"B-2": "KW90"}

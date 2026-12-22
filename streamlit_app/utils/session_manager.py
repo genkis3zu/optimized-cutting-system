@@ -20,6 +20,7 @@ from models.core_models import Panel, SteelSheet, OptimizationConstraints
 from models.batch_models import BatchOptimizationResult
 from models.database_models import MaterialData, MaterialDatabase
 from core.batch_optimizer import ALGORITHM_AUTO, SHEET_SELECTION_YIELD
+from processing.input_parser import resolve_material
 
 def initialize_session_state():
     """
@@ -118,6 +119,27 @@ def get_stock_sheets() -> List[SteelSheet]:
         if material.material_code not in excluded
     ]
 
+def apply_material_alias(panel: Panel) -> None:
+    """
+    Turn a colour entered as the material into the stock material it is cut from
+    材質欄に入った色を、色と材質の対応表で板取りする材質に置き換える
+
+    The colour is kept in panel.color. Panels whose material is not a colour in
+    the table are left as they are, so applying this twice changes nothing.
+    """
+    database = get_material_database()
+    material, color = resolve_material(
+        panel.material, database.get_material_types(), database.get_material_aliases()
+    )
+    if color:
+        panel.material = material
+        panel.color = panel.color or color
+
+def apply_material_aliases_to_panels() -> None:
+    """Apply the colour -> material table to the registered panels (e.g. after the table was edited)"""
+    for panel in st.session_state.panels:
+        apply_material_alias(panel)
+
 def apply_pi_expansion(panel: Panel) -> None:
     """
     Set the panel's expanded (cutting) dimensions from its PI code
@@ -144,6 +166,9 @@ def add_panel(panel: Panel) -> bool:
 
         # Optimization works on the expanded dimensions
         apply_pi_expansion(panel)
+
+        # ... and on the stock material, which an order may name by its colour
+        apply_material_alias(panel)
 
         # Check for duplicate IDs
         existing_ids = [p.id for p in st.session_state.panels]

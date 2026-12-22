@@ -163,6 +163,7 @@ def build_panel_table(result: BatchOptimizationResult) -> pd.DataFrame:
                 'W寸法': panel.width,
                 'H寸法': panel.height,
                 '数量': panel.quantity,
+                '色': panel.color,
                 '材質': panel.material,
                 '板厚(mm)': panel.thickness,
                 '展開W': panel.cutting_width,

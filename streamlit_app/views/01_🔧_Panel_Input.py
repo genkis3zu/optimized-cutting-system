@@ -19,7 +19,7 @@ sys.path.insert(0, str(project_root))
 from models.core_models import Panel
 from models.database_models import MaterialDatabase
 from processing.integrated_processor import IntegratedProcessor, DimensionInput
-from processing.input_parser import ParseResult, parse_panel_text
+from processing.input_parser import ParseResult, normalize_key, parse_panel_text
 from utils.session_manager import (
     initialize_session_state,
     add_panel,
@@ -48,6 +48,7 @@ GRID_COLUMN_LABELS = {
     'height': '高さ(mm)',
     'quantity': '数量',
     'material': '材質',
+    'color': '色',
     'thickness': '板厚(mm)',
     'priority': '優先度',
     'rotation': '回転',
@@ -225,6 +226,7 @@ def grid_rows_from_table(table: pd.DataFrame) -> List[Dict[str, Any]]:
             'height': int(height) if height.is_integer() else height,
             'quantity': int(number('quantity', 1)),
             'material': text('material') or 'SGCC',
+            'color': text('color'),
             'thickness': float(number('thickness', 6.0)),
             'priority': int(number('priority', 5)),
             'rotation': bool(number('rotation', True)),
@@ -236,7 +238,7 @@ def render_panel_grid() -> List[Dict[str, Any]]:
     """Render the spreadsheet-style panel table and return its current rows"""
     table = pd.DataFrame(st.session_state.panel_grid, columns=GRID_KEYS).astype({
         'id': 'string', 'width': 'float', 'height': 'float', 'quantity': 'Int64',
-        'material': 'string', 'thickness': 'float', 'priority': 'Int64',
+        'material': 'string', 'color': 'string', 'thickness': 'float', 'priority': 'Int64',
         'rotation': 'boolean', 'pi_code': 'string'
     })
 
@@ -253,7 +255,10 @@ def render_panel_grid() -> List[Dict[str, Any]]:
             'quantity': st.column_config.NumberColumn(GRID_COLUMN_LABELS['quantity'], min_value=1, step=1, default=1),
             'material': st.column_config.TextColumn(
                 GRID_COLUMN_LABELS['material'], default='SGCC',
-                help="材料表の材質名（例: SGCC、KW90、SE/E24）"),
+                help="材料表の材質名（例: SGCC、KW90、SE/E24）。色を入れると、色と材質の対応表で材質に置き換えます"),
+            'color': st.column_config.TextColumn(
+                GRID_COLUMN_LABELS['color'], default='',
+                help="注文の色（例: KWN-20）。記録用で、板取りは材質で行います"),
             'thickness': st.column_config.NumberColumn(GRID_COLUMN_LABELS['thickness'], min_value=0.1, default=6.0),
             'priority': st.column_config.NumberColumn(GRID_COLUMN_LABELS['priority'], min_value=1, max_value=10, step=1, default=5),
             'rotation': st.column_config.CheckboxColumn(GRID_COLUMN_LABELS['rotation'], default=True),
@@ -384,7 +389,8 @@ def add_panels_from_grid(rows: List[Dict[str, Any]]):
                 thickness=panel_data['thickness'],
                 priority=panel_data['priority'],
                 allow_rotation=panel_data['rotation'],
-                pi_code=panel_data['pi_code'] if panel_data['pi_code'] else ""
+                pi_code=panel_data['pi_code'] if panel_data['pi_code'] else "",
+                color=panel_data.get('color', '')
             )
 
             if add_panel(new_panel):
@@ -473,6 +479,11 @@ def render_file_input():
                 else:
                     st.caption("見出し行がないため、数値の並び順（幅・高さ・数量・板厚）で読み取りました")
 
+                mapped_colors = sorted({row['color'] for row in parsed_data if row['color'] and row['color'] != row['material']
+                                        and normalize_key(row['color']) != normalize_key(row['material'])})
+                if mapped_colors:
+                    st.caption(f"色と材質の対応表で材質を設定した色: {'、'.join(mapped_colors)}")
+
                 # Show parsed data preview
                 df_preview = pd.DataFrame(parsed_data[:5]).rename(columns=GRID_COLUMN_LABELS)  # Show first 5 rows
                 st.dataframe(df_preview, use_container_width=True, hide_index=True)
@@ -501,7 +512,8 @@ def parse_text_file(content: str, format_type: str) -> ParseResult:
     """Parse text file content into panel rows, spelling materials as the material table does"""
     db = get_database()
     known_materials = db.get_material_types() if db else []
-    return parse_panel_text(content, format_type, known_materials)
+    material_aliases = db.get_material_aliases() if db else {}
+    return parse_panel_text(content, format_type, known_materials, material_aliases)
 
 def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
     """Execute optimization directly from file data"""
@@ -528,7 +540,8 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
                 material_type=panel_data.get('material', 'SGCC'),
                 thickness=float(panel_data.get('thickness', 6.0)),
                 priority=int(panel_data.get('priority', 5)),
-                block_order=1
+                block_order=1,
+                color=panel_data.get('color', '')
             )
             input_data.append(input_item)
 

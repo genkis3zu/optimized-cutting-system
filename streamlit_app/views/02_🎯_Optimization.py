@@ -27,6 +27,7 @@ from core.batch_optimizer import (
 )
 from utils.session_manager import (
     initialize_session_state,
+    apply_material_aliases_to_panels,
     get_material_database,
     get_optimization_constraints,
     get_stock_sheets,
@@ -120,6 +121,9 @@ def main():
             st.switch_page("views/01_🔧_Panel_Input.py")
         return
     
+    # The colour -> material table may have been edited since the panels were registered
+    apply_material_aliases_to_panels()
+
     # Main content tabs
     tab1, tab2, tab3 = st.tabs(["📦 材料の選定", "🚀 最適化実行", "📈 リアルタイムモニター"])
     
@@ -179,7 +183,7 @@ def render_material_selection():
                 st.warning(
                     f"⚠️ {material} {thickness:g}mm に一致する登録材料がありません。"
                     f"シートテンプレート（{template.width:g}×{template.height:g}mm）で計算します。"
-                    "登録材料を使う場合は、パネルの材質名を材料表に合わせるか、材料管理で材料を追加してください。"
+                    "登録材料を使う場合は、材料管理の「色と材質の対応」に登録するか、材料を追加してください。"
                 )
                 continue
 

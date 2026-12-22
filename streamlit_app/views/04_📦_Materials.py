@@ -4,21 +4,30 @@
 Material Manager - 材料管理ページ
 
 Registered stock sheets (登録材料) as an editable table. Panels are cut from
-the materials marked 使用 whose 材質 and 板厚 match.
+the materials marked 使用 whose 材質 and 板厚 match. A second table maps order
+colours (色) to the material they are cut from.
 """
 
 import streamlit as st
 import pandas as pd
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List
 
 # Add project root to path
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
 from models.database_models import MaterialData
-from utils.session_manager import initialize_session_state, get_material_database
+from processing.input_parser import normalize_key
+from utils.material_tables import (
+    COLUMN_LABELS, aliases_from_table, is_changed, materials_from_table, materials_table
+)
+from utils.session_manager import (
+    apply_material_aliases_to_panels,
+    get_material_database,
+    initialize_session_state
+)
 from components.sidebar import render_sidebar
 
 # Page configuration
@@ -30,103 +39,6 @@ st.set_page_config(
 
 # Initialize session
 initialize_session_state()
-
-# Table column -> display label
-COLUMN_LABELS = {
-    'enabled': '使用',
-    'material_code': '資材コード',
-    'material_type': '材質',
-    'thickness': '板厚(mm)',
-    'width': '幅(mm)',
-    'height': '高さ(mm)',
-    'spec_name': '仕様名',
-}
-
-
-def materials_table(materials: List[MaterialData]) -> pd.DataFrame:
-    """Materials as the table shown in the editor"""
-    return pd.DataFrame(
-        [{column: getattr(material, column) for column in COLUMN_LABELS} for material in materials],
-        columns=list(COLUMN_LABELS)
-    ).astype({
-        'enabled': 'boolean', 'material_code': 'string', 'material_type': 'string',
-        'thickness': 'float', 'width': 'float', 'height': 'float', 'spec_name': 'string'
-    })
-
-
-def default_spec_name(material_type: str, thickness: float, width: float, height: float) -> str:
-    """Name in the form the material list uses, e.g. KW90 0.5X968X2062"""
-    return f"{material_type} {thickness:g}X{width:g}X{height:g}"
-
-
-def materials_from_table(table: pd.DataFrame, existing: dict) -> Tuple[List[MaterialData], List[str]]:
-    """
-    Turn the edited table into materials, collecting what is wrong with it
-    編集後の表を材料データに変換し、入力の誤りを集める
-
-    Returns:
-        (materials, errors): errors is empty when every row is valid
-    """
-    materials, errors, seen = [], [], set()
-
-    for number, record in enumerate(table.to_dict('records'), start=1):
-        def text(key: str) -> str:
-            value = record.get(key)
-            return '' if value is None or pd.isna(value) else str(value).strip()
-
-        def number_of(key: str):
-            value = record.get(key)
-            return None if value is None or pd.isna(value) else float(value)
-
-        code, material_type = text('material_code'), text('material_type')
-        thickness, width, height = number_of('thickness'), number_of('width'), number_of('height')
-
-        if not any([code, material_type, thickness, width, height]):
-            continue  # blank new row
-
-        label = code or f"{number}行目"
-        if not code:
-            errors.append(f"{label}: 資材コードを入力してください")
-            continue
-        if code in seen:
-            errors.append(f"{label}: 資材コードが重複しています")
-            continue
-        seen.add(code)
-        if not material_type:
-            errors.append(f"{label}: 材質を入力してください")
-            continue
-        if not all(value is not None and value > 0 for value in (thickness, width, height)):
-            errors.append(f"{label}: 板厚・幅・高さは正の数値で入力してください")
-            continue
-
-        previous = existing.get(code)
-        enabled = record.get('enabled')
-
-        # A name that was generated from the sizes follows them when they are edited
-        spec_name = text('spec_name')
-        if previous and spec_name == previous.spec_name == default_spec_name(
-                previous.material_type, previous.thickness, previous.width, previous.height):
-            spec_name = ''
-        materials.append(MaterialData(
-            material_code=code,
-            material_type=material_type,
-            thickness=thickness,
-            width=width,
-            height=height,
-            spec_name=spec_name or default_spec_name(material_type, thickness, width, height),
-            unit=previous.unit if previous else 2,
-            area=width * height,
-            enabled=True if enabled is None or pd.isna(enabled) else bool(enabled)
-        ))
-
-    return materials, errors
-
-
-def is_changed(material: MaterialData, previous: MaterialData) -> bool:
-    """True when the edited row differs from what is stored"""
-    fields = ['material_type', 'thickness', 'width', 'height', 'spec_name', 'enabled']
-    return any(getattr(material, name) != getattr(previous, name) for name in fields)
-
 
 def save_changes(db, edited: pd.DataFrame, shown: List[MaterialData], all_materials: List[MaterialData]) -> None:
     """Write the edited rows to the material table"""
@@ -179,26 +91,8 @@ def set_enabled(db, materials: List[MaterialData], enabled: bool) -> None:
     st.rerun()
 
 
-def main():
-    """Main page function"""
-    render_sidebar()
-
-    st.markdown("""
-    <div style="background: linear-gradient(135deg, #607D8B, #455A64); color: white; padding: 2rem; border-radius: 12px; margin-bottom: 2rem;">
-        <h1 style="margin: 0; font-size: 2.5rem;">📦 材料管理</h1>
-        <p style="margin: 0.5rem 0 0 0; font-size: 1.1rem; opacity: 0.9;">
-            登録材料（母材）の一覧です。「使用」にチェックした材料から、材質・板厚の合うパネルを板取りします
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    notice = st.session_state.pop('materials_notice', None)
-    if notice:
-        st.success(notice)
-
-    db = get_material_database()
-    all_materials = db.get_all_materials()
-
+def render_materials_tab(db, all_materials: List[MaterialData]) -> None:
+    """Registered stock sheets as an editable table"""
     # Overview
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -280,6 +174,101 @@ def main():
             mime="text/csv",
             use_container_width=True
         )
+
+
+def render_alias_tab(db, all_materials: List[MaterialData]) -> None:
+    """Colour -> material table (色と材質の対応)"""
+    st.markdown("#### 🎨 色と材質の対応")
+    st.caption(
+        "注文の「色」と、板取りする材料の「材質」が違う名前のときに登録します"
+        "（例: 色 KWN-20 のパネルは、材質 SE/E8 の材料から取る）。"
+        "色の名前が材質と同じ場合（KW-90 と KW90 など）は登録不要です。"
+    )
+
+    material_types = sorted({material.material_type for material in all_materials})
+    aliases = db.get_material_aliases()
+
+    edited = st.data_editor(
+        pd.DataFrame(
+            [{'color': color, 'material_type': material_type} for color, material_type in aliases.items()],
+            columns=['color', 'material_type']
+        ).astype({'color': 'string', 'material_type': 'string'}),
+        key=f"aliases_editor_{st.session_state.get('materials_version', 0)}",
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        column_config={
+            'color': st.column_config.TextColumn('色', required=True, help="入力ファイルの「色」に書かれる名前（例: KWN-20）"),
+            'material_type': st.column_config.SelectboxColumn(
+                '材質', options=material_types, required=True, help="この色のパネルを取る材料の材質（登録材料の材質から選択）"),
+        }
+    )
+
+    if st.button("💾 対応表を保存", type="primary"):
+        save_aliases(db, edited, aliases, material_types)
+
+    # Colours of the registered panels that still have no stock to be cut from
+    stock_keys = {normalize_key(material.material_type) for material in all_materials if material.enabled}
+    unmatched = sorted({
+        panel.material for panel in st.session_state.panels
+        if normalize_key(panel.material) not in stock_keys
+    })
+    if unmatched:
+        st.info(
+            "登録済みパネルのうち、使用中の登録材料に一致しない材質: " + "、".join(unmatched)
+            + "。色の名前であれば、上の表に対応を追加してください。"
+        )
+
+
+def save_aliases(db, edited: pd.DataFrame, current: dict, material_types: List[str]) -> None:
+    """Validate and store the colour -> material table"""
+    aliases, errors = aliases_from_table(edited, material_types)
+
+    if errors:
+        st.error("保存できませんでした。次の行を修正してください。")
+        for error in errors[:15]:
+            st.text(f"  • {error}")
+        return
+
+    if aliases == current:
+        st.info("変更はありません")
+        return
+
+    db.save_material_aliases(aliases)
+    # Registered panels that name one of these colours now take the mapped material
+    apply_material_aliases_to_panels()
+    st.session_state.materials_notice = f"✅ 対応表を保存しました（{len(aliases)} 件）"
+    st.session_state.materials_version = st.session_state.get('materials_version', 0) + 1
+    st.rerun()
+
+
+def main():
+    """Main page function"""
+    render_sidebar()
+
+    st.markdown("""
+    <div style="background: linear-gradient(135deg, #607D8B, #455A64); color: white; padding: 2rem; border-radius: 12px; margin-bottom: 2rem;">
+        <h1 style="margin: 0; font-size: 2.5rem;">📦 材料管理</h1>
+        <p style="margin: 0.5rem 0 0 0; font-size: 1.1rem; opacity: 0.9;">
+            登録材料（母材）の一覧です。「使用」にチェックした材料から、材質・板厚の合うパネルを板取りします
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    notice = st.session_state.pop('materials_notice', None)
+    if notice:
+        st.success(notice)
+
+    db = get_material_database()
+    all_materials = db.get_all_materials()
+
+    tab1, tab2 = st.tabs(["📦 登録材料", "🎨 色と材質の対応"])
+
+    with tab1:
+        render_materials_tab(db, all_materials)
+
+    with tab2:
+        render_alias_tab(db, all_materials)
 
 
 if __name__ == "__main__":

@@ -124,6 +124,14 @@ class MaterialDatabase:
             if 'enabled' not in columns:
                 conn.execute('ALTER TABLE materials ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1')
 
+            # Colour -> material table (色と材質の対応): which stock material a colour is cut from
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS material_aliases (
+                    color TEXT PRIMARY KEY,
+                    material_type TEXT NOT NULL
+                )
+            ''')
+
             # PI codes table
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS pi_codes (
@@ -472,6 +480,28 @@ class MaterialDatabase:
             )
             conn.commit()
             return cursor.rowcount
+
+    def get_material_aliases(self) -> Dict[str, str]:
+        """
+        Colour -> material type, as entered
+        色 -> 材質 の対応（入力されたままの表記）
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute('SELECT color, material_type FROM material_aliases ORDER BY color')
+            return {row[0]: row[1] for row in cursor.fetchall()}
+
+    def save_material_aliases(self, aliases: Dict[str, str]) -> None:
+        """
+        Replace the colour -> material table with the given one
+        色と材質の対応表を、渡された内容で置き換える
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute('DELETE FROM material_aliases')
+            conn.executemany(
+                'INSERT INTO material_aliases (color, material_type) VALUES (?, ?)',
+                list(aliases.items())
+            )
+            conn.commit()
 
     def get_enabled_materials(self) -> List[MaterialData]:
         """Materials marked for use in optimization"""

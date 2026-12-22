@@ -91,7 +91,8 @@ class MaterialBatch:
                     block_order=panel.block_order,
                     pi_code=panel.pi_code,
                     expanded_width=panel.expanded_width,
-                    expanded_height=panel.expanded_height
+                    expanded_height=panel.expanded_height,
+                    color=panel.color
                 )
                 individual_panels.append(individual_panel)
         return individual_panels

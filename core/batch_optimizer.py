@@ -173,7 +173,8 @@ class SimpleMathCalculator:
                 block_order=panel.block_order,
                 pi_code=panel.pi_code,
                 expanded_width=panel.expanded_width,
-                expanded_height=panel.expanded_height
+                expanded_height=panel.expanded_height,
+                color=panel.color
             )
             for i in range(count)
         ]

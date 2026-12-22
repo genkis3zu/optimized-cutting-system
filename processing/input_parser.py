@@ -10,6 +10,9 @@ Two kinds of text files are understood:
    any extra columns do not matter. This covers the production export
    (製造番号 / PI / W / H / 数量 / 色 / 板厚 …, see sample_data/input.txt) and
    plain CSV such as "ID,Width,Height,Quantity,Material,Thickness,PICode".
+   The production export names a colour (色) rather than a material: the stock
+   material comes from the colour -> material table, or from the material
+   table's own names when the colour is spelled like one (KW-90 = KW90).
 2. Files without a recognizable header. Values are taken by position:
    the first two numbers are width and height, then quantity and thickness.
 """
@@ -17,7 +20,7 @@ Two kinds of text files are understood:
 import csv
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 FORMAT_AUTO = 'Auto-detect'
 FORMAT_CSV = 'CSV'
@@ -38,7 +41,9 @@ HEADER_ALIASES: Dict[str, List[str]] = {
     'width': ['width', 'w', '幅', 'w寸法', 'finishedwidth', '完成w'],
     'height': ['height', 'h', '高さ', 'h寸法', 'finishedheight', '完成h'],
     'quantity': ['quantity', 'qty', '数量'],
-    'material': ['material', 'materialtype', '材質', '色'],
+    'material': ['material', 'materialtype', '材質'],
+    # Colour of the order. Without a 材質 column the material is derived from it.
+    'color': ['color', 'colour', '色'],
     'thickness': ['thickness', 't', '板厚'],
     'priority': ['priority', '優先度'],
     # Row number of the NC program: unique per row, used to tell apart rows of one 製造番号
@@ -89,6 +94,32 @@ def canonical_material(name: str, known_materials: Optional[Iterable[str]] = Non
         if normalize_key(known) == normalize_key(name):
             return known
     return name
+
+
+def alias_lookup(material_aliases: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Colour -> material table keyed for loose comparison (KWN-20, kwn20 and ＫＷＮ－２０ are one colour)"""
+    return {normalize_key(color): material for color, material in (material_aliases or {}).items()}
+
+
+def resolve_material(
+    name: str,
+    known_materials: Optional[Iterable[str]] = None,
+    material_aliases: Optional[Dict[str, str]] = None
+) -> Tuple[str, str]:
+    """
+    Work out the stock material for a material or colour name
+    材質名または色名から、板取りする材質を求める
+
+    Returns:
+        (material, color): when the name is a colour in the colour -> material
+        table, material is the mapped material and color is the name; otherwise
+        material is the name spelled the way the material table does and color is ''.
+    """
+    name = unicodedata.normalize('NFKC', name or '').strip()
+    mapped = alias_lookup(material_aliases).get(normalize_key(name)) if name else None
+    if mapped and normalize_key(mapped) != normalize_key(name):
+        return canonical_material(mapped, known_materials), name
+    return canonical_material(name, known_materials), ''
 
 
 def detect_delimiter(lines: List[str], format_type: str = FORMAT_AUTO) -> str:
@@ -148,15 +179,19 @@ def map_header(cells: List[str]) -> Dict[str, int]:
 def parse_panel_text(
     content: str,
     format_type: str = FORMAT_AUTO,
-    known_materials: Optional[Iterable[str]] = None
+    known_materials: Optional[Iterable[str]] = None,
+    material_aliases: Optional[Dict[str, str]] = None
 ) -> ParseResult:
     """
     Parse the text of a panel input file into panel rows
     パネル入力ファイルのテキストをパネル行に変換
 
     Each row is a dict with the keys the panel grid uses:
-    id, width, height, quantity, material, thickness, priority, rotation, pi_code.
+    id, width, height, quantity, material, color, thickness, priority, rotation, pi_code.
     Size limits are not checked here; that is the Panel model's job.
+
+    material_aliases is the colour -> material table (色と材質の対応): a row whose
+    colour is in it gets the mapped material and keeps the colour in "color".
     """
     numbered_lines = [
         (number, line.strip())
@@ -177,16 +212,17 @@ def parse_panel_text(
             delimiter=delimiter,
             columns={name: first_cells[index] for name, index in header.items()}
         )
-        _parse_with_header(numbered_lines[1:], delimiter, header, known_materials, result)
+        _parse_with_header(numbered_lines[1:], delimiter, header, known_materials, material_aliases, result)
     else:
         result = ParseResult(has_header=False, delimiter=delimiter)
-        _parse_by_position(numbered_lines, delimiter, known_materials, result)
+        _parse_by_position(numbered_lines, delimiter, known_materials, material_aliases, result)
 
     _make_ids_unique(result.rows)
     return result
 
 
-def _parse_with_header(numbered_lines, delimiter, header, known_materials, result: ParseResult) -> None:
+def _parse_with_header(numbered_lines, delimiter, header, known_materials, material_aliases,
+                       result: ParseResult) -> None:
     """Rows of a file whose columns were identified by name"""
 
     def cell(cells: List[str], name: str) -> str:
@@ -216,8 +252,15 @@ def _parse_with_header(numbered_lines, delimiter, header, known_materials, resul
 
         priority = _to_number(cell(cells, 'priority'))
 
-        if 'material' in header:
-            material = canonical_material(cell(cells, 'material'), known_materials) or UNSPECIFIED_MATERIAL
+        # 材質 column first; without one the colour decides the material
+        color = unicodedata.normalize('NFKC', cell(cells, 'color')).strip()
+        if cell(cells, 'material'):
+            material, alias_color = resolve_material(cell(cells, 'material'), known_materials, material_aliases)
+            color = color or alias_color
+        elif color:
+            material, _ = resolve_material(color, known_materials, material_aliases)
+        elif 'material' in header or 'color' in header:
+            material = UNSPECIFIED_MATERIAL
         else:
             material = DEFAULT_MATERIAL
 
@@ -232,6 +275,7 @@ def _parse_with_header(numbered_lines, delimiter, header, known_materials, resul
             'height': _tidy(height),
             'quantity': int(quantity),
             'material': material,
+            'color': color,
             'thickness': thickness,
             'priority': int(priority) if priority is not None and 1 <= priority <= 10 else DEFAULT_PRIORITY,
             'rotation': True,
@@ -239,7 +283,8 @@ def _parse_with_header(numbered_lines, delimiter, header, known_materials, resul
         })
 
 
-def _parse_by_position(numbered_lines, delimiter, known_materials, result: ParseResult) -> None:
+def _parse_by_position(numbered_lines, delimiter, known_materials, material_aliases,
+                       result: ParseResult) -> None:
     """Rows of a file without a recognizable header: values are taken by position"""
     header_names = ['id', 'width', 'height', 'panel', 'quantity', 'material']
     known_material_words = ['SGCC', 'SPCC', 'SS400', 'SUS', 'SECC', 'SE/E']
@@ -269,6 +314,7 @@ def _parse_by_position(numbered_lines, delimiter, known_materials, result: Parse
             'height': _tidy(numbers[1]),
             'quantity': int(numbers[2]) if len(numbers) >= 3 else 1,
             'material': DEFAULT_MATERIAL,
+            'color': '',
             'thickness': numbers[3] if len(numbers) >= 4 else DEFAULT_THICKNESS,
             'priority': DEFAULT_PRIORITY,
             'rotation': True,
@@ -284,7 +330,7 @@ def _parse_by_position(numbered_lines, delimiter, known_materials, result: Parse
                 if cell != row['id'] and len(cell) < 20:
                     row['material'] = cell
                     break
-        row['material'] = canonical_material(row['material'], known_materials)
+        row['material'], row['color'] = resolve_material(row['material'], known_materials, material_aliases)
 
         # PI code: an all-digit cell of 8 or more digits
         for cell in cells:
