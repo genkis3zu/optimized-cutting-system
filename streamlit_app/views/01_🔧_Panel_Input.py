@@ -19,6 +19,7 @@ sys.path.insert(0, str(project_root))
 from models.core_models import Panel
 from models.database_models import MaterialDatabase
 from processing.integrated_processor import IntegratedProcessor, DimensionInput
+from processing.input_parser import ParseResult, parse_panel_text
 from utils.session_manager import (
     initialize_session_state,
     add_panel,
@@ -164,309 +165,214 @@ def main():
     with tab3:
         render_current_panels()
 
+DEFAULT_GRID = [
+    {'id': 'Panel_968x712', 'width': 968, 'height': 712, 'quantity': 12, 'material': 'SGCC',
+     'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
+    {'id': 'Panel_750x800', 'width': 750, 'height': 800, 'quantity': 6, 'material': 'SGCC',
+     'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
+    {'id': 'Panel_500x600', 'width': 500, 'height': 600, 'quantity': 8, 'material': 'SPCC',
+     'thickness': 4.5, 'priority': 3, 'rotation': True, 'pi_code': ''},
+]
+
+GRID_TEMPLATES = {
+    "968×712 サンプルケース": [
+        {'id': 'Panel_968x712', 'width': 968, 'height': 712, 'quantity': 12, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''}
+    ],
+    "サイズ混在バッチ": [
+        {'id': 'Large_Panel', 'width': 1200, 'height': 800, 'quantity': 4, 'material': 'SGCC', 'thickness': 6.0, 'priority': 8, 'rotation': True, 'pi_code': ''},
+        {'id': 'Medium_Panel', 'width': 800, 'height': 600, 'quantity': 8, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
+        {'id': 'Small_Panel', 'width': 400, 'height': 300, 'quantity': 16, 'material': 'SGCC', 'thickness': 6.0, 'priority': 3, 'rotation': True, 'pi_code': ''}
+    ],
+    "複数材質": [
+        {'id': 'SGCC_Panel', 'width': 750, 'height': 750, 'quantity': 6, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
+        {'id': 'SPCC_Panel', 'width': 600, 'height': 900, 'quantity': 4, 'material': 'SPCC', 'thickness': 4.5, 'priority': 7, 'rotation': True, 'pi_code': ''},
+        {'id': 'SS400_Panel', 'width': 500, 'height': 1000, 'quantity': 8, 'material': 'SS400', 'thickness': 8.0, 'priority': 6, 'rotation': True, 'pi_code': ''}
+    ]
+}
+
+GRID_KEYS = list(GRID_COLUMN_LABELS.keys())
+
+def set_panel_grid(rows: List[Dict[str, Any]]):
+    """
+    Replace the rows shown in the grid.
+
+    The table widget keeps its own record of the user's edits, keyed by the
+    version number, so a new version is needed whenever the rows are replaced.
+    """
+    st.session_state.panel_grid = [dict(row) for row in rows]
+    st.session_state.panel_grid_version = st.session_state.get('panel_grid_version', 0) + 1
+
+def grid_rows_from_table(table: pd.DataFrame) -> List[Dict[str, Any]]:
+    """Rows of the edited table as grid dicts; rows without a size (e.g. a blank new row) are dropped"""
+    rows = []
+    for index, record in enumerate(table.to_dict('records')):
+        if pd.isna(record.get('width')) or pd.isna(record.get('height')):
+            continue
+
+        def text(key: str) -> str:
+            value = record.get(key)
+            return '' if value is None or pd.isna(value) else str(value).strip()
+
+        def number(key: str, default):
+            value = record.get(key)
+            return default if value is None or pd.isna(value) else value
+
+        width, height = float(record['width']), float(record['height'])
+        rows.append({
+            'id': text('id') or f'Panel_{index + 1}',
+            'width': int(width) if width.is_integer() else width,
+            'height': int(height) if height.is_integer() else height,
+            'quantity': int(number('quantity', 1)),
+            'material': text('material') or 'SGCC',
+            'thickness': float(number('thickness', 6.0)),
+            'priority': int(number('priority', 5)),
+            'rotation': bool(number('rotation', True)),
+            'pi_code': text('pi_code'),
+        })
+    return rows
+
+def render_panel_grid() -> List[Dict[str, Any]]:
+    """Render the spreadsheet-style panel table and return its current rows"""
+    table = pd.DataFrame(st.session_state.panel_grid, columns=GRID_KEYS).astype({
+        'id': 'string', 'width': 'float', 'height': 'float', 'quantity': 'Int64',
+        'material': 'string', 'thickness': 'float', 'priority': 'Int64',
+        'rotation': 'boolean', 'pi_code': 'string'
+    })
+
+    edited = st.data_editor(
+        table,
+        key=f"panel_grid_editor_{st.session_state.panel_grid_version}",
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        column_config={
+            'id': st.column_config.TextColumn(GRID_COLUMN_LABELS['id'], required=True),
+            'width': st.column_config.NumberColumn(GRID_COLUMN_LABELS['width'], min_value=50, max_value=3100, required=True),
+            'height': st.column_config.NumberColumn(GRID_COLUMN_LABELS['height'], min_value=50, max_value=3100, required=True),
+            'quantity': st.column_config.NumberColumn(GRID_COLUMN_LABELS['quantity'], min_value=1, step=1, default=1),
+            'material': st.column_config.TextColumn(
+                GRID_COLUMN_LABELS['material'], default='SGCC',
+                help="材料表の材質名（例: SGCC、KW90、SE/E24）"),
+            'thickness': st.column_config.NumberColumn(GRID_COLUMN_LABELS['thickness'], min_value=0.1, default=6.0),
+            'priority': st.column_config.NumberColumn(GRID_COLUMN_LABELS['priority'], min_value=1, max_value=10, step=1, default=5),
+            'rotation': st.column_config.CheckboxColumn(GRID_COLUMN_LABELS['rotation'], default=True),
+            'pi_code': st.column_config.TextColumn(
+                GRID_COLUMN_LABELS['pi_code'], default='',
+                help="寸法展開用のPIコード（空欄は展開なし）"),
+        }
+    )
+    return grid_rows_from_table(edited)
+
 def render_manual_input():
     """Render grid-based manual panel input"""
     st.markdown("### グリッド入力 - 複数パネルをまとめて追加")
 
     # Initialize grid data in session state
     if 'panel_grid' not in st.session_state:
-        # Pre-fill with user's example and some common cases
-        st.session_state.panel_grid = [
-            {
-                'id': 'Panel_968x712',
-                'width': 968,
-                'height': 712,
-                'quantity': 12,
-                'material': 'SGCC',
-                'thickness': 6.0,
-                'priority': 5,
-                'rotation': True,
-                'pi_code': ''
-            },
-            {
-                'id': 'Panel_750x800',
-                'width': 750,
-                'height': 800,
-                'quantity': 6,
-                'material': 'SGCC',
-                'thickness': 6.0,
-                'priority': 5,
-                'rotation': True,
-                'pi_code': ''
-            },
-            {
-                'id': 'Panel_500x600',
-                'width': 500,
-                'height': 600,
-                'quantity': 8,
-                'material': 'SPCC',
-                'thickness': 4.5,
-                'priority': 3,
-                'rotation': True,
-                'pi_code': ''
-            }
-        ]
+        st.session_state.panel_grid = [dict(row) for row in DEFAULT_GRID]
+    if 'panel_grid_version' not in st.session_state:
+        st.session_state.panel_grid_version = 0
 
-    # Control buttons
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        if st.button("➕ 行を追加", help="パネルの行を1行追加します"):
-            st.session_state.panel_grid.append({
-                'id': f'Panel_{len(st.session_state.panel_grid) + 1}',
-                'width': 968,
-                'height': 712,
-                'quantity': 4,
-                'material': 'SGCC',
-                'thickness': 6.0,
-                'priority': 5,
-                'rotation': True,
-                'pi_code': ''
-            })
-            st.rerun()
-
-    with col2:
-        if st.button("🗑️ 最終行を削除", help="最後の行を削除します"):
-            if len(st.session_state.panel_grid) > 0:
-                st.session_state.panel_grid.pop()
-                st.rerun()
-
-    with col3:
-        if st.button("🔄 グリッドをリセット", help="初期のサンプルに戻します"):
-            st.session_state.panel_grid = [
-                {
-                    'id': 'Panel_968x712',
-                    'width': 968,
-                    'height': 712,
-                    'quantity': 12,
-                    'material': 'SGCC',
-                    'thickness': 6.0,
-                    'priority': 5,
-                    'rotation': True,
-                    'pi_code': ''
-                }
-            ]
-            st.rerun()
-
-    with col4:
-        if st.button("📋 テンプレートを読み込み", help="よく使うパネルのテンプレートを読み込みます"):
-            render_template_selector()
+    # Result of the previous action (shown after the rerun that refreshed the grid)
+    notice = st.session_state.pop('grid_notice', None)
+    if notice:
+        st.success(notice)
 
     # File input section
-    st.markdown("---")
     st.markdown("#### 📁 ファイル入力")
     render_file_input()
 
     # Grid input interface
+    st.markdown("---")
     st.markdown("#### 📊 パネル入力グリッド")
-    st.markdown("下の表を編集して、複数のパネルをまとめて定義します。")
+    st.markdown("Excelのように表を直接編集できます。行の追加は表の最下行、削除は行を選んで Delete キーです。")
 
-    # Create editable grid using columns
-    if st.session_state.panel_grid:
-        # Headers
-        header_cols = st.columns([2, 1.2, 1.2, 1, 1.5, 1, 1, 1, 1.5])
-        headers = ['パネルID', '幅(mm)', '高さ(mm)', '数量', '材質', '板厚(mm)', '優先度', '回転', 'PIコード']
+    rows = render_panel_grid()
 
-        for i, header in enumerate(headers):
-            header_cols[i].markdown(f"**{header}**")
+    # Control buttons
+    col1, col2, col3 = st.columns(3)
 
-        # Editable rows
-        for idx, panel_data in enumerate(st.session_state.panel_grid):
-            cols = st.columns([2, 1.2, 1.2, 1, 1.5, 1, 1, 1, 1.5])
+    with col1:
+        if st.button("➕ 行を追加", help="パネルの行を1行追加します"):
+            set_panel_grid(rows + [{
+                'id': f'Panel_{len(rows) + 1}', 'width': 968, 'height': 712, 'quantity': 4,
+                'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''
+            }])
+            st.rerun()
 
-            with cols[0]:
-                panel_data['id'] = st.text_input(
-                    "パネルID",
-                    value=panel_data['id'],
-                    key=f"id_{idx}",
-                    label_visibility="collapsed"
-                )
+    with col2:
+        if st.button("🗑️ 最終行を削除", help="最後の行を削除します"):
+            if rows:
+                set_panel_grid(rows[:-1])
+                st.rerun()
 
-            with cols[1]:
-                panel_data['width'] = st.number_input(
-                    "幅",
-                    min_value=50,
-                    max_value=1500,
-                    value=panel_data['width'],
-                    key=f"width_{idx}",
-                    label_visibility="collapsed"
-                )
+    with col3:
+        if st.button("🔄 グリッドをリセット", help="初期のサンプルに戻します"):
+            set_panel_grid(DEFAULT_GRID)
+            st.rerun()
 
-            with cols[2]:
-                panel_data['height'] = st.number_input(
-                    "高さ",
-                    min_value=50,
-                    max_value=3100,
-                    value=panel_data['height'],
-                    key=f"height_{idx}",
-                    label_visibility="collapsed"
-                )
-
-            with cols[3]:
-                panel_data['quantity'] = st.number_input(
-                    "数量",
-                    min_value=1,
-                    max_value=1000,
-                    value=panel_data['quantity'],
-                    key=f"qty_{idx}",
-                    label_visibility="collapsed"
-                )
-
-            with cols[4]:
-                material_options = get_cached_material_options()
-                try:
-                    current_idx = material_options.index(panel_data['material'])
-                except ValueError:
-                    current_idx = 0
-
-                panel_data['material'] = st.selectbox(
-                    "材質",
-                    options=material_options,
-                    index=current_idx,
-                    key=f"material_{idx}",
-                    label_visibility="collapsed"
-                )
-
-            with cols[5]:
-                thickness_options = get_cached_thickness_options()
-                try:
-                    current_idx = thickness_options.index(panel_data['thickness'])
-                except ValueError:
-                    current_idx = 5  # Default to 6.0mm
-
-                panel_data['thickness'] = st.selectbox(
-                    "板厚",
-                    options=thickness_options,
-                    index=current_idx,
-                    key=f"thickness_{idx}",
-                    label_visibility="collapsed"
-                )
-
-            with cols[6]:
-                panel_data['priority'] = st.slider(
-                    "優先度",
-                    min_value=1,
-                    max_value=10,
-                    value=panel_data['priority'],
-                    key=f"priority_{idx}",
-                    label_visibility="collapsed"
-                )
-
-            with cols[7]:
-                panel_data['rotation'] = st.checkbox(
-                    "回転",
-                    value=panel_data['rotation'],
-                    key=f"rotation_{idx}",
-                    label_visibility="collapsed"
-                )
-
-            with cols[8]:
-                # Get PI codes list
-                pi_codes_options = get_pi_codes_list()
-                current_pi_index = 0
-                if panel_data['pi_code'] in pi_codes_options:
-                    current_pi_index = pi_codes_options.index(panel_data['pi_code'])
-
-                panel_data['pi_code'] = st.selectbox(
-                    "PIコード",
-                    options=pi_codes_options,
-                    index=current_pi_index,
-                    key=f"pi_code_{idx}",
-                    label_visibility="collapsed",
-                    placeholder="未選択",
-                    help="寸法展開用PIコード"
-                )
+    render_template_selector()
 
     # Summary and action buttons
     st.markdown("---")
 
     # Summary statistics
-    if st.session_state.panel_grid:
-        total_panels = len(st.session_state.panel_grid)
-        total_quantity = sum(row['quantity'] for row in st.session_state.panel_grid)
-        total_area = sum(row['width'] * row['height'] * row['quantity'] for row in st.session_state.panel_grid) / 1_000_000
+    if rows:
+        total_quantity = sum(row['quantity'] for row in rows)
+        total_area = sum(row['width'] * row['height'] * row['quantity'] for row in rows) / 1_000_000
 
         col1, col2, col3, col4 = st.columns(4)
 
         with col1:
-            st.metric("パネル種類数", total_panels)
+            st.metric("パネル種類数", len(rows))
         with col2:
             st.metric("総枚数", total_quantity)
         with col3:
             st.metric("総面積", f"{total_area:.1f} m²")
         with col4:
-            materials = set(row['material'] for row in st.session_state.panel_grid)
-            st.metric("材質数", len(materials))
+            st.metric("材質数", len(set(row['material'] for row in rows)))
+
+        unknown_pi_codes = sorted({row['pi_code'] for row in rows if row['pi_code']} - set(get_pi_codes_list()))
+        if unknown_pi_codes:
+            st.warning(
+                f"⚠️ 未登録のPIコードが {len(unknown_pi_codes)} 種類あります（{', '.join(unknown_pi_codes[:8])}"
+                f"{' …' if len(unknown_pi_codes) > 8 else ''}）。該当パネルは完成寸法のまま計算します"
+            )
 
     # Action buttons
-    col1, col2, col3 = st.columns([2, 1, 1])
+    col1, col2 = st.columns(2)
 
     with col1:
-        if st.session_state.panel_grid:
-            # Show preview of first few panels
-            preview_text = "プレビュー: "
-            for i, row in enumerate(st.session_state.panel_grid[:3]):
-                preview_text += f"{row['id']}({row['width']}×{row['height']}×{row['quantity']})"
-                if i < min(2, len(st.session_state.panel_grid) - 1):
-                    preview_text += ", "
-
-            if len(st.session_state.panel_grid) > 3:
-                preview_text += f" ... 他 {len(st.session_state.panel_grid) - 3} 件"
-
-            st.info(preview_text)
+        if st.button("🚀 全パネルを追加", type="primary", help="グリッドのパネルをすべて登録します"):
+            add_panels_from_grid(rows)
 
     with col2:
-        if st.button("🚀 全パネルを追加", type="primary", help="グリッドのパネルをすべて登録します"):
-            add_panels_from_grid()
-
-    with col3:
         if st.button("💾 テンプレートを保存", help="現在のグリッドをテンプレートとして保存します"):
-            save_grid_as_template()
+            save_grid_as_template(rows)
 
 def render_template_selector():
-    """Render template selection popup"""
-    with st.expander("📋 パネルテンプレート", expanded=True):
-
-        templates = {
-            "968×712 サンプルケース": [
-                {'id': 'Panel_968x712', 'width': 968, 'height': 712, 'quantity': 12, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''}
-            ],
-            "サイズ混在バッチ": [
-                {'id': 'Large_Panel', 'width': 1200, 'height': 800, 'quantity': 4, 'material': 'SGCC', 'thickness': 6.0, 'priority': 8, 'rotation': True, 'pi_code': ''},
-                {'id': 'Medium_Panel', 'width': 800, 'height': 600, 'quantity': 8, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
-                {'id': 'Small_Panel', 'width': 400, 'height': 300, 'quantity': 16, 'material': 'SGCC', 'thickness': 6.0, 'priority': 3, 'rotation': True, 'pi_code': ''}
-            ],
-            "複数材質": [
-                {'id': 'SGCC_Panel', 'width': 750, 'height': 750, 'quantity': 6, 'material': 'SGCC', 'thickness': 6.0, 'priority': 5, 'rotation': True, 'pi_code': ''},
-                {'id': 'SPCC_Panel', 'width': 600, 'height': 900, 'quantity': 4, 'material': 'SPCC', 'thickness': 4.5, 'priority': 7, 'rotation': True, 'pi_code': ''},
-                {'id': 'SS400_Panel', 'width': 500, 'height': 1000, 'quantity': 8, 'material': 'SS400', 'thickness': 8.0, 'priority': 6, 'rotation': True, 'pi_code': ''}
-            ]
-        }
-
+    """Render template selection"""
+    with st.expander("📋 パネルテンプレート", expanded=False):
         selected_template = st.selectbox(
             "テンプレートを選択",
-            options=list(templates.keys()),
+            options=list(GRID_TEMPLATES.keys()),
             help="定義済みのパネルテンプレートを選択します"
         )
 
         if st.button("📥 テンプレートを読み込み", key="load_template_btn"):
-            st.session_state.panel_grid = templates[selected_template].copy()
-            st.success(f"✅ テンプレートを読み込みました: {selected_template}")
+            set_panel_grid(GRID_TEMPLATES[selected_template])
             st.rerun()
 
-def add_panels_from_grid():
+def add_panels_from_grid(rows: List[Dict[str, Any]]):
     """Add all panels from grid to main panel list"""
-    if not st.session_state.panel_grid:
+    if not rows:
         st.warning("追加するパネルがグリッドにありません")
         return
 
     added_count = 0
-    error_count = 0
+    failed_rows = []
 
-    progress_bar = st.progress(0)
-    status_text = st.empty()
-
-    for i, panel_data in enumerate(st.session_state.panel_grid):
+    for panel_data in rows:
         try:
             new_panel = Panel(
                 id=panel_data['id'],
@@ -483,26 +389,21 @@ def add_panels_from_grid():
             if add_panel(new_panel):
                 added_count += 1
             else:
-                error_count += 1
+                failed_rows.append(panel_data)
 
         except Exception as e:
-            error_count += 1
+            failed_rows.append(panel_data)
             st.error(f"パネル {panel_data['id']}: {str(e)}")
 
-        # Update progress
-        progress_bar.progress((i + 1) / len(st.session_state.panel_grid))
-        status_text.text(f"パネルを処理中: {i + 1} / {len(st.session_state.panel_grid)}")
+    if failed_rows:
+        # Keep the rows that could not be registered in the grid so they can be corrected
+        st.warning(f"⚠️ {len(failed_rows)} 件のパネルを登録できませんでした（グリッドに残しています）")
+        st.session_state.grid_notice = f"✅ {added_count} 件のパネルを登録しました" if added_count else None
+        set_panel_grid(failed_rows)
+        return
 
-    # Results
-    if added_count > 0:
-        st.success(f"✅ {added_count} 件のパネルを追加しました")
-
-        # Clear the grid after successful addition
-        st.session_state.panel_grid = []
-
-    if error_count > 0:
-        st.warning(f"⚠️ {error_count} 件のパネルを追加できませんでした")
-
+    st.session_state.grid_notice = f"✅ {added_count} 件のパネルを登録しました"
+    set_panel_grid([])
     st.rerun()
 
 def render_file_input():
@@ -513,7 +414,7 @@ def render_file_input():
         uploaded_file = st.file_uploader(
             "テキストファイル/CSVファイルをアップロード",
             type=['txt', 'csv', 'tsv'],
-            help="パネルデータを含むテキストファイルまたはCSVファイルを選択してください"
+            help="見出し行のあるファイルは列名で読み取ります（製造番号・PI・W・H・数量・色・板厚 など）"
         )
 
     with col2:
@@ -550,152 +451,56 @@ def render_file_input():
                     st.caption(f"... 他 {len(text_content.split('\n')) - 10} 行")
 
             # Parse based on format
-            parsed_data = parse_text_file(text_content, file_format)
+            parsed = parse_text_file(text_content, file_format)
+            parsed_data = parsed.rows
+
+            if parsed.skipped:
+                with st.expander(f"⚠️ 読み取れなかった行: {len(parsed.skipped)} 行", expanded=False):
+                    for skipped in parsed.skipped[:20]:
+                        st.text(f"{skipped.line_number}行目: {skipped.reason} — {skipped.text[:60]}")
+                    if len(parsed.skipped) > 20:
+                        st.caption(f"... 他 {len(parsed.skipped) - 20} 行")
 
             if parsed_data:
                 st.success(f"✅ {len(parsed_data)}行のデータを解析しました")
+                if parsed.has_header:
+                    used_columns = "、".join(
+                        f"{GRID_COLUMN_LABELS.get(name, 'NC番号')} ← {header}"
+                        for name, header in parsed.columns.items()
+                    )
+                    st.caption(f"列の対応: {used_columns}")
+                else:
+                    st.caption("見出し行がないため、数値の並び順（幅・高さ・数量・板厚）で読み取りました")
 
                 # Show parsed data preview
-                if len(parsed_data) > 0:
-                    df_preview = pd.DataFrame(parsed_data[:5]).rename(columns=GRID_COLUMN_LABELS)  # Show first 5 rows
-                    st.dataframe(df_preview, use_container_width=True)
+                df_preview = pd.DataFrame(parsed_data[:5]).rename(columns=GRID_COLUMN_LABELS)  # Show first 5 rows
+                st.dataframe(df_preview, use_container_width=True, hide_index=True)
 
-                    if len(parsed_data) > 5:
-                        st.caption(f"... 他 {len(parsed_data) - 5} 行")
+                if len(parsed_data) > 5:
+                    st.caption(f"... 他 {len(parsed_data) - 5} 行")
 
                 # Load into grid button
                 col1, col2 = st.columns(2)
                 with col1:
                     if st.button("📥 グリッドに読み込み", key="load_file_to_grid"):
-                        load_file_data_to_grid(parsed_data)
-                        st.success("✅ データをグリッドに読み込みました")
+                        set_panel_grid(parsed_data)
+                        st.session_state.grid_notice = f"✅ {len(parsed_data)} 行をグリッドに読み込みました"
                         st.rerun()
 
                 with col2:
                     if st.button("🚀 直接最適化実行", key="direct_optimize_file"):
                         execute_direct_optimization(parsed_data)
             else:
-                st.error("ファイルの解析に失敗しました")
+                st.error("ファイルからパネルを読み取れませんでした")
 
         except Exception as e:
             st.error(f"ファイル読み込みエラー: {e}")
 
-def parse_text_file(content: str, format_type: str) -> List[Dict[str, Any]]:
-    """Parse text file content into panel data"""
-    lines = [line.strip() for line in content.split('\n') if line.strip()]
-
-    if not lines:
-        return []
-
-    # Determine delimiter
-    delimiter = ','
-    if format_type == 'TSV (Tab)':
-        delimiter = '\t'
-    elif format_type == 'Custom Delimiter':
-        # Try to auto-detect common delimiters
-        sample_line = lines[0] if lines else ""
-        if '\t' in sample_line and sample_line.count('\t') >= 3:
-            delimiter = '\t'
-        elif ';' in sample_line and sample_line.count(';') >= 3:
-            delimiter = ';'
-        elif '|' in sample_line and sample_line.count('|') >= 3:
-            delimiter = '|'
-    elif format_type == 'Auto-detect':
-        # Auto-detect delimiter
-        sample_line = lines[0] if lines else ""
-        if '\t' in sample_line and sample_line.count('\t') >= 3:
-            delimiter = '\t'
-        elif ';' in sample_line and sample_line.count(';') >= 3:
-            delimiter = ';'
-        elif '|' in sample_line and sample_line.count('|') >= 3:
-            delimiter = '|'
-        # Default to comma
-
-    parsed_data = []
-    header_processed = False
-
-    for line_num, line in enumerate(lines):
-        if not line:
-            continue
-
-        parts = [part.strip() for part in line.split(delimiter)]
-
-        # Skip header line if it contains text headers
-        if not header_processed:
-            if any(part.lower() in ['id', 'width', 'height', 'panel', 'quantity', 'material'] for part in parts):
-                header_processed = True
-                continue
-            header_processed = True
-
-        # Need at least 3 parts: width, height, quantity (minimum)
-        if len(parts) < 3:
-            continue
-
-        try:
-            # Parse panel data - flexible column mapping
-            panel_data = {
-                'id': parts[0] if len(parts) > 0 and not parts[0].replace('.', '').isdigit() else f"Panel_{line_num}",
-                'width': 0,
-                'height': 0,
-                'quantity': 1,
-                'material': 'SGCC',
-                'thickness': 6.0,
-                'priority': 5,
-                'rotation': True,
-                'pi_code': ''
-            }
-
-            # Try to identify numeric columns
-            numeric_parts = []
-            for part in parts:
-                try:
-                    numeric_parts.append(float(part))
-                except ValueError:
-                    numeric_parts.append(None)
-
-            # Map based on number of numeric columns
-            valid_numbers = [n for n in numeric_parts if n is not None]
-
-            if len(valid_numbers) >= 2:
-                # First two numbers are width and height
-                panel_data['width'] = int(valid_numbers[0])
-                panel_data['height'] = int(valid_numbers[1])
-
-                if len(valid_numbers) >= 3:
-                    panel_data['quantity'] = int(valid_numbers[2])
-
-                if len(valid_numbers) >= 4:
-                    panel_data['thickness'] = valid_numbers[3]
-
-            # Try to find material in text parts
-            for part in parts:
-                if isinstance(part, str) and len(part) > 1 and not part.isdigit():
-                    if any(mat in part.upper() for mat in ['SGCC', 'SPCC', 'SS400', 'SUS', 'SECC', 'SE/E']):
-                        panel_data['material'] = part
-                        break
-                    elif part not in [panel_data['id']] and len(part) < 20:  # Likely material
-                        panel_data['material'] = part
-                        break
-
-            # Try to find PI code (usually numeric code > 8 digits)
-            for part in parts:
-                if isinstance(part, str) and part.isdigit() and len(part) >= 8:
-                    panel_data['pi_code'] = part
-                    break
-
-            # Validate minimum requirements
-            if panel_data['width'] >= 50 and panel_data['height'] >= 50:
-                parsed_data.append(panel_data)
-
-        except (ValueError, IndexError) as e:
-            # Skip lines that can't be parsed
-            continue
-
-    return parsed_data
-
-def load_file_data_to_grid(parsed_data: List[Dict[str, Any]]):
-    """Load parsed file data into the panel grid"""
-    st.session_state.panel_grid = parsed_data.copy()
+def parse_text_file(content: str, format_type: str) -> ParseResult:
+    """Parse text file content into panel rows, spelling materials as the material table does"""
+    db = get_database()
+    known_materials = db.get_material_types() if db else []
+    return parse_panel_text(content, format_type, known_materials)
 
 def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
     """Execute optimization directly from file data"""
@@ -765,9 +570,9 @@ def execute_direct_optimization(parsed_data: List[Dict[str, Any]]):
     except Exception as e:
         st.error(f"最適化処理エラー: {e}")
 
-def save_grid_as_template():
+def save_grid_as_template(rows: List[Dict[str, Any]]):
     """Save current grid as a custom template"""
-    if not st.session_state.panel_grid:
+    if not rows:
         st.warning("保存するパネルがグリッドにありません")
         return
 
@@ -776,9 +581,9 @@ def save_grid_as_template():
     import json
 
     template_data = {
-        'name': f'Custom_Template_{len(st.session_state.panel_grid)}_panels',
+        'name': f'Custom_Template_{len(rows)}_panels',
         'created': str(pd.Timestamp.now()),
-        'panels': st.session_state.panel_grid
+        'panels': rows
     }
 
     st.download_button(

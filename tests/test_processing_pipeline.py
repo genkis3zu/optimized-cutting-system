@@ -21,7 +21,7 @@ def test_invalid_row_is_reported_without_aborting_the_run():
     processor = IntegratedProcessor()
     result = processor.process_complete_workflow([
         item("ok", 500, 500, 2),
-        item("too_wide", 1600, 500),
+        item("too_wide", 1600, 1600),
         item("no_quantity", 500, 500, quantity=0),
     ])
     assert len(placed_ids(result)) == 2
@@ -33,7 +33,7 @@ def test_invalid_row_is_reported_without_aborting_the_run():
 
 
 def test_only_invalid_rows_gives_an_empty_result():
-    result = IntegratedProcessor().process_complete_workflow([item("too_wide", 1600, 500)])
+    result = IntegratedProcessor().process_complete_workflow([item("too_wide", 1600, 1600)])
     assert result.total_sheets_used == 0
     assert result.input_summary["errors"] == 1
 

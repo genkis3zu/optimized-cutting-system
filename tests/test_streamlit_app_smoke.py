@@ -118,3 +118,15 @@ def test_added_panels_get_their_pi_code_expansion():
     assert errors(at) == []
     sizes = {p.id: (p.cutting_width, p.cutting_height) for p in at.session_state.panels}
     assert sizes == {"lux": (1268.0, 612.0), "plain": (500, 400)}
+
+
+def test_grid_keeps_values_that_are_not_in_any_preset_list():
+    """Material, thickness and half-millimetre sizes from a file must reach the panel unchanged."""
+    grid = [{"id": "553471-88698", "width": 767.5, "height": 571, "quantity": 2, "material": "KW90",
+             "thickness": 0.5, "priority": 5, "rotation": True, "pi_code": "77131000"},
+            {"id": "long", "width": 1932, "height": 171, "quantity": 4, "material": "未指定",
+             "thickness": 0.4, "priority": 5, "rotation": True, "pi_code": ""}]
+    at = click(run(PANEL_INPUT, panel_grid=grid), "全パネルを追加")
+    assert errors(at) == []
+    registered = {p.id: (p.width, p.height, p.material, p.thickness) for p in at.session_state.panels}
+    assert registered == {"553471-88698": (767.5, 571, "KW90", 0.5), "long": (1932, 171, "未指定", 0.4)}

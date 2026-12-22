@@ -18,8 +18,8 @@ class Panel:
     パネルデータ構造（検証付き）
     """
     id: str
-    width: float  # mm (50-1500) - 完成寸法 / Finished dimension
-    height: float  # mm (50-3100) - 完成寸法 / Finished dimension
+    width: float  # mm - 完成寸法 / Finished dimension (50-1500, or up to 3100 if the panel may be rotated)
+    height: float  # mm - 完成寸法 / Finished dimension (50-3100)
     quantity: int
     material: str  # Material block key
     thickness: float  # mm
@@ -41,10 +41,14 @@ class Panel:
         Validate panel size constraints
         パネルサイズ制約の検証
         """
-        if not (50 <= self.width <= 1500):
-            raise ValueError(f"パネル幅 {self.width}mm は 50〜1500mm の範囲で指定してください")
-        if not (50 <= self.height <= 3100):
-            raise ValueError(f"パネル高さ {self.height}mm は 50〜3100mm の範囲で指定してください")
+        if self.width < 50 or self.height < 50:
+            raise ValueError(f"パネル寸法 {self.width}×{self.height}mm は 50mm 以上で指定してください")
+
+        fits = self.width <= 1500 and self.height <= 3100
+        fits_rotated = self.allow_rotation and self.height <= 1500 and self.width <= 3100
+        if not (fits or fits_rotated):
+            limit = "最大 1500×3100mm（回転可のため向きは問いません）" if self.allow_rotation else "幅 1500mm・高さ 3100mm 以内"
+            raise ValueError(f"パネル寸法 {self.width}×{self.height}mm が大きすぎます（{limit}）")
         if self.quantity <= 0:
             raise ValueError(f"数量は1以上で指定してください（指定値: {self.quantity}）")
         if self.thickness <= 0:
