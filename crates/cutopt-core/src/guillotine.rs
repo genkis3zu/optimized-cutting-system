@@ -248,6 +248,25 @@ impl SheetPacker {
         }
     }
 
+    /// The free rectangles that are left, largest first: the remainders the
+    /// cuts made so far produce. Rectangles with an edge shorter than
+    /// `min_size` are left out.
+    pub fn offcuts(&self, min_size: f64) -> Vec<(f64, f64, f64, f64)> {
+        let mut rects: Vec<(f64, f64, f64, f64)> = self
+            .free
+            .iter()
+            .filter(|r| r.w >= min_size - EPS && r.h >= min_size - EPS)
+            .map(|r| (r.x, r.y, r.w, r.h))
+            .collect();
+        rects.sort_by(|a, b| {
+            (b.2 * b.3)
+                .total_cmp(&(a.2 * a.3))
+                .then(a.1.total_cmp(&b.1))
+                .then(a.0.total_cmp(&b.0))
+        });
+        rects
+    }
+
     fn push_free(&mut self, x: f64, y: f64, w: f64, h: f64) {
         if w > EPS && h > EPS {
             let seq = self.next_seq;

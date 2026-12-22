@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::model::{fmt_mm, CutDirection, MaterialResult, SheetLayout, Solution};
+use crate::model::{fmt_mm, CutDirection, MaterialResult, SheetLayout, Solution, EPS};
 
 /// Sheets of one block that share stock size and layout, with their count.
 pub struct Pattern<'a> {
@@ -130,6 +130,87 @@ pub fn stock_tsv(solution: &Solution) -> String {
             u.pieces,
             pct(u.efficiency()),
             u.cost.round() as i64
+        );
+    }
+    out
+}
+
+/// One kind of unused remainder: the same size left on the same stock size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffcutLine {
+    pub material: String,
+    pub thickness: f64,
+    /// Stock size the remainder is left on.
+    pub label: String,
+    pub code: String,
+    pub w: f64,
+    pub h: f64,
+    /// How many remainders of this size the plan leaves.
+    pub count: usize,
+}
+
+impl OffcutLine {
+    /// Area of all remainders of this line.
+    pub fn area(&self) -> f64 {
+        self.w * self.h * self.count as f64
+    }
+}
+
+/// Unused remainders the plan leaves (未使用の残材), grouped by material block,
+/// largest first. Only remainders the layouts list are included, i.e. both
+/// edges at least `MIN_OFFCUT_SIZE`.
+pub fn offcut_lines(solution: &Solution) -> Vec<OffcutLine> {
+    let mut out: Vec<OffcutLine> = Vec::new();
+    for block in &solution.materials {
+        let start = out.len();
+        for sheet in &block.sheets {
+            let label = sheet.stock.label();
+            for offcut in &sheet.offcuts {
+                let found = out[start..].iter_mut().find(|line| {
+                    line.code == sheet.stock.code
+                        && line.label == label
+                        && (line.w - offcut.w).abs() <= EPS
+                        && (line.h - offcut.h).abs() <= EPS
+                });
+                match found {
+                    Some(line) => line.count += 1,
+                    None => out.push(OffcutLine {
+                        material: block.material.clone(),
+                        thickness: block.thickness,
+                        label: label.clone(),
+                        code: sheet.stock.code.clone(),
+                        w: offcut.w,
+                        h: offcut.h,
+                        count: 1,
+                    }),
+                }
+            }
+        }
+        out[start..].sort_by(|a, b| {
+            (b.w * b.h)
+                .total_cmp(&(a.w * a.h))
+                .then(a.label.cmp(&b.label))
+        });
+    }
+    out
+}
+
+/// The unused remainders as tab-separated text.
+pub fn offcut_tsv(solution: &Solution) -> String {
+    let mut out =
+        String::from("材質\t板厚\t鋼板サイズ\t資材コード\t残材W\t残材H\t枚数\t面積(m2)\n");
+    for line in offcut_lines(solution) {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}",
+            line.material,
+            fmt_mm(line.thickness),
+            line.label,
+            line.code,
+            fmt_mm(line.w),
+            fmt_mm(line.h),
+            line.count,
+            line.area() / 1_000_000.0
         );
     }
     out
@@ -267,6 +348,38 @@ pub fn sheet_svg(solution: &Solution, sheet: &SheetLayout) -> String {
         svg,
         r#"<rect class="sheet" x="0" y="0" width="{sw}" height="{sh}"/>"#
     );
+    for offcut in &sheet.offcuts {
+        let y = sh - offcut.y - offcut.h;
+        let size = format!("{}×{}", fmt_mm(offcut.w), fmt_mm(offcut.h));
+        let _ = write!(
+            svg,
+            r#"<g><title>残材 {size}</title><rect class="offcut" x="{}" y="{y}" width="{}" height="{}"/>"#,
+            offcut.x, offcut.w, offcut.h
+        );
+        // Written along the longer edge, so narrow strips can carry their size too.
+        let upright = offcut.h > offcut.w;
+        let (long, short) = if upright {
+            (offcut.h, offcut.w)
+        } else {
+            (offcut.w, offcut.h)
+        };
+        let font = (long / 7.0).min(short / 1.6).min(sw / 16.0);
+        if font * display_w / sw >= 6.5 {
+            let cx = offcut.x + offcut.w / 2.0;
+            let cy = y + offcut.h / 2.0;
+            let turn = if upright {
+                format!(r#" transform="rotate(-90 {cx} {cy})""#)
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                svg,
+                r#"<text class="offcut-text" x="{cx}" y="{}" font-size="{font:.0}"{turn}>残 {size}</text>"#,
+                cy + font * 0.35
+            );
+        }
+        svg.push_str("</g>");
+    }
     for p in &sheet.placements {
         let panel = &solution.panels[p.panel];
         let y = sh - p.y - p.h;
@@ -342,6 +455,8 @@ pub const REPORT_STYLE: &str = r#"
 .report .sheetcard svg { display:block; margin:0 auto 8px; max-width:100%; height:auto; }
 .report .sheet { fill:var(--sheet); stroke:var(--sheet-line); stroke-width:6; }
 .report .piece { stroke:#1c2430; stroke-width:4; }
+.report .offcut { fill:none; stroke:var(--sheet-line); stroke-width:4; stroke-dasharray:24 16; }
+.report svg text.offcut-text { fill:var(--muted); }
 .report svg text { text-anchor:middle; fill:#1c2430; font-family:inherit; pointer-events:none; }
 .report .meta { color:var(--muted); font-size:12px; }
 .report details { margin-top:8px; font-size:12px; }
@@ -380,12 +495,13 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
     h.push_str(r#"<div class="report">"#);
     let _ = write!(
         h,
-        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {} ・ アルゴリズム {}</div>"#,
+        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {} ・ アルゴリズム {} ・ 鋼板の選び方 {}</div>"#,
         esc(title),
         fmt_mm(s.kerf),
         fmt_mm(s.edge_margin),
         if s.allow_rotation { "可" } else { "不可" },
-        esc(s.algorithm.label())
+        esc(s.algorithm.label()),
+        esc(s.stock_choice.label())
     );
 
     let unplaced = unplaced_total(solution);
@@ -464,7 +580,7 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
             let sheet = pattern.sheet;
             let _ = write!(
                 h,
-                r#"<div class="sheetcard"><header><strong>{}</strong><span class="count">× {}枚</span></header>{}<div class="meta">資材コード {} ・ 歩留まり {} ・ {}個取り ・ 切断長 {}mm</div><details><summary>切断手順 ({}カット)</summary><ol>"#,
+                r#"<div class="sheetcard"><header><strong>{}</strong><span class="count">× {}枚</span></header>{}<div class="meta">資材コード {} ・ 歩留まり {} ・ {}個取り ・ 切断長 {}mm{}</div><details><summary>切断手順 ({}カット)</summary><ol>"#,
                 esc(&sheet.stock.label()),
                 pattern.count,
                 sheet_svg(solution, sheet),
@@ -472,6 +588,19 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
                 pct(sheet.efficiency),
                 sheet.placements.len(),
                 fmt_mm(sheet.cut_length().round()),
+                if sheet.offcuts.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ・ 残材 {}",
+                        sheet
+                            .offcuts
+                            .iter()
+                            .map(|o| format!("{}×{}", fmt_mm(o.w), fmt_mm(o.h)))
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    )
+                },
                 sheet.cuts.len()
             );
             for cut in &sheet.cuts {
@@ -528,6 +657,27 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
             );
         }
     }
-    h.push_str("</tbody></table></div></div>");
+    h.push_str("</tbody></table></div>");
+
+    let offcuts = offcut_lines(solution);
+    if !offcuts.is_empty() {
+        h.push_str(r#"<h2>未使用の残材 <small>どのパネルにも使われずに残る部分 (各辺 50mm 以上)</small></h2><div class="tablewrap"><table><thead><tr><th>材質</th><th class="n">板厚</th><th>鋼板サイズ</th><th>資材コード</th><th class="n">残材W</th><th class="n">残材H</th><th class="n">枚数</th><th class="n">面積(m²)</th></tr></thead><tbody>"#);
+        for line in &offcuts {
+            let _ = write!(
+                h,
+                r#"<tr><td>{}</td><td class="n">{}</td><td>{}</td><td>{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{:.3}</td></tr>"#,
+                esc(&line.material),
+                fmt_mm(line.thickness),
+                esc(&line.label),
+                esc(&line.code),
+                fmt_mm(line.w),
+                fmt_mm(line.h),
+                line.count,
+                line.area() / 1_000_000.0
+            );
+        }
+        h.push_str("</tbody></table></div>");
+    }
+    h.push_str("</div>");
     h
 }

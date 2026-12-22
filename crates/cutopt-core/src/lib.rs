@@ -21,8 +21,8 @@ pub mod text;
 
 pub use catalog::{Inventory, MaterialMap, PiCode, PiTable};
 pub use model::{
-    Algorithm, Cut, CutDirection, MaterialResult, Panel, Placement, Settings, SheetLayout,
-    Solution, StockSheet, Unplaced,
+    Algorithm, Cut, CutDirection, MaterialResult, Offcut, Panel, Placement, Settings, SheetLayout,
+    Solution, StockChoice, StockSheet, Unplaced,
 };
 pub use optimize::{
     compare_algorithms, material_blocks, optimize, AlgorithmSummary, BlockNeed, Catalog,

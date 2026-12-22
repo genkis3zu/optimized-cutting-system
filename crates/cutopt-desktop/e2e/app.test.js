@@ -35,8 +35,8 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     await sleep(400);
     await shot('02_result');
     const cards = await js('return [...document.querySelectorAll("#result .cards .card b")].map(b => b.textContent)');
-    check('summary cards', cards[2] === '473 / 473' && cards[3] === '0', JSON.stringify(cards));
-    check('tab counts', (await text('#tab-input-count')) === '65行' && /枚 ・ \d+\.\d%/.test(await text('#tab-result-count')), `${await text('#tab-input-count')} | ${await text('#tab-result-count')}`);
+    check('summary cards', cards[2] === '477 / 477' && cards[3] === '0', JSON.stringify(cards));
+    check('tab counts', (await text('#tab-input-count')) === '66行' && /枚 ・ \d+\.\d%/.test(await text('#tab-result-count')), `${await text('#tab-input-count')} | ${await text('#tab-result-count')}`);
     const before = await text('#tab-result-count');
     const nSvg = await js('return document.querySelectorAll("#result svg").length');
     check('sheet drawings rendered', nSvg > 20, `${nSvg} svg`);
@@ -65,7 +65,7 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     await d.findElement(By.id('set-default-on')).click();
     await d.wait(async () => (await js('return [...document.querySelectorAll("#result .cards .card b")].map(b => b.textContent)[3]')) !== '0', 10000);
     const unplaced = await js('return [...document.querySelectorAll("#result .cards .card b")].map(b => b.textContent)');
-    check('no default sheet → unstocked materials unplaced', unplaced[3] === '223', JSON.stringify(unplaced));
+    check('no default sheet → unstocked materials unplaced', unplaced[3] === '227', JSON.stringify(unplaced));
     check('size fields disabled', await js('return document.getElementById("set-default-w").disabled'));
     await sleep(300);
     await shot('03_unplaced');
@@ -89,8 +89,9 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     await d.findElement(By.css('[data-tab="input"]')).click();
     await sleep(300);
     await shot('05_input');
-    check('input table rows', (await js('return document.querySelectorAll("#panel-rows tr").length')) === 65);
-    check('skipped row warning', (await text('#input-warnings')).includes('45行目'), (await text('#input-warnings')).replace(/\n/g, ' '));
+    check('input table rows', (await js('return document.querySelectorAll("#panel-rows tr").length')) === 66);
+    // The 1932 × 171 strip is wider than a sheet but fits turned: it is taken, not skipped.
+    check('strip that fits turned is accepted', (await js('return [...document.querySelectorAll("#panel-rows tr")].some(tr => tr.children[3].textContent === "1932")')) && (await js('return document.getElementById("input-warnings").hidden')));
 
     // Paste input
     await d.findElement(By.css('#paste-box summary')).click();
@@ -116,7 +117,7 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
       window.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
     `, sjis);
     await d.wait(async () => (await text('#input-name')) === '現場データ.tsv', 10000);
-    check('dropped Shift_JIS file decoded', (await js('return document.querySelectorAll("#panel-rows tr").length')) === 65 && (await text('#panel-rows tr td:nth-child(2)')) === 'LUXﾊﾟﾈﾙ', await text('#input-summary'));
+    check('dropped Shift_JIS file decoded', (await js('return document.querySelectorAll("#panel-rows tr").length')) === 66 && (await text('#panel-rows tr td:nth-child(2)')) === 'LUXﾊﾟﾈﾙ', await text('#input-summary'));
 
     // Bad input
     await js('document.getElementById("paste-box").open = true; document.getElementById("paste").value = "name,material\\nfoo,SGCC\\n"');
@@ -242,7 +243,7 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     await d.wait(until.elementLocated(By.css('#result .report .sheetcard')), 20000);
     await sleep(400);
     const compare = await js('return [...document.querySelectorAll("#compare tbody tr")].map(tr => [tr.dataset.algorithm, tr.children[1].textContent, tr.classList.contains("app-current")])');
-    check('comparison lists four algorithms, auto is current and best', compare.length === 4 && compare[0][0] === 'auto' && compare[0][2] === true && compare[0][1] === '134枚' && compare.slice(1).every(c => parseInt(c[1]) >= 134 && !c[2]), JSON.stringify(compare));
+    check('comparison lists four algorithms, auto is current and best', compare.length === 4 && compare[0][0] === 'auto' && compare[0][2] === true && compare[0][1] === '135枚' && compare.slice(1).every(c => parseInt(c[1]) >= 135 && !c[2]), JSON.stringify(compare));
     await shot('10_compare');
     await js('document.querySelector(\'#compare button[data-algorithm="bfd"]\').click()');
     await d.wait(async () => (await text('#result .sub')).includes('アルゴリズム BFD'), 10000);
@@ -250,13 +251,82 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     check('choosing an algorithm from the comparison reruns with it', (await js('return document.getElementById("set-algorithm").value')) === 'bfd' && bfdCount.startsWith(compare[2][1]) && (await js('return document.querySelector("#compare tr.app-current").dataset.algorithm')) === 'bfd', bfdCount);
     await js('const s = document.getElementById("set-algorithm"); s.value = "auto"; s.dispatchEvent(new Event("input", { bubbles: true }))');
     await d.wait(async () => (await text('#result .sub')).includes('アルゴリズム 自動'), 10000);
-    check('back to automatic', (await text('#tab-result-count')) === '134枚 ・ 74.6%');
+    check('back to automatic', (await text('#tab-result-count')) === '135枚 ・ 74.2%');
 
     // Panel table sorting
     await d.findElement(By.css('[data-tab="input"]')).click();
     await js('document.querySelector(\'#panel-table th[data-sort="width"]\').click()');
     const widths = await js('return [...document.querySelectorAll("#panel-rows tr")].map(tr => Number(tr.children[3].textContent))');
-    check('panel table sorts by a column', widths.length === 65 && widths.every((w, i) => i === 0 || widths[i - 1] <= w), `${widths[0]} … ${widths[64]}`);
+    check('panel table sorts by a column', widths.length === 66 && widths.every((w, i) => i === 0 || widths[i - 1] <= w), `${widths[0]} … ${widths[65]}`);
+
+    // Stock size choice: fewer sheets instead of least waste
+    await d.findElement(By.css('[data-tab="result"]')).click();
+    const stockOptions = await js('return [...document.getElementById("set-stock-choice").options].map(o => o.value + ":" + o.textContent)');
+    check('stock size choices offered', JSON.stringify(stockOptions) === JSON.stringify(['yield:歩留まり優先', 'pieces:枚数優先']), JSON.stringify(stockOptions));
+    const setStockChoice = (v) => js('const s = document.getElementById("set-stock-choice"); s.value = arguments[0]; s.dispatchEvent(new Event("input", { bubbles: true }))', v);
+    await setStockChoice('pieces');
+    await d.wait(async () => (await text('#result .sub')).includes('鋼板の選び方 枚数優先'), 10000);
+    const fewer = await js('return [...document.querySelectorAll("#result .cards .card b")].map(b => b.textContent)');
+    check('fewest-sheets choice re-runs with fewer sheets', Number(fewer[1]) < 135 && fewer[2] === '477 / 477', JSON.stringify(fewer));
+    check('stock size choice persisted', (await js('return JSON.parse(localStorage.getItem("cutopt.settings")).stock_choice')) === 'pieces');
+    await setStockChoice('yield');
+    await d.wait(async () => (await text('#result .sub')).includes('鋼板の選び方 歩留まり優先'), 10000);
+
+    // Unused offcuts: table in the report, dashed outlines in the drawings, TSV button
+    const offcutRows = await js('const h = [...document.querySelectorAll("#result h2")].find(h => h.textContent.startsWith("未使用の残材")); return h ? h.nextElementSibling.querySelectorAll("tbody tr").length : -1');
+    check('unused offcuts are listed in the report', offcutRows > 0, `${offcutRows} rows`);
+    check('offcuts are drawn on the sheets', (await js('return document.querySelectorAll("#result svg rect.offcut").length')) > 0);
+    check('offcut TSV can be saved', (await js('return document.querySelector(\'#result-actions [data-export="offcuts"]\').textContent')) === '残材TSV');
+    await sleep(200);
+    await shot('09_offcuts');
+
+    // Colour → material table
+    await d.findElement(By.css('[data-tab="aliases"]')).click();
+    await sleep(300);
+    const builtinAliases = await js('return document.querySelectorAll("#alias-rows tr").length');
+    check('alias table lists the built-in names', builtinAliases === 31 && (await text('#tab-aliases-count')) === '31件' && (await js('return [...document.querySelectorAll("#alias-rows tr")].some(tr => tr.querySelector(\'[data-key="alias"]\').value === "KWN-20" && tr.querySelector(\'[data-key="material"]\').value === "SECC")')), `${builtinAliases} rows`);
+    check('alias reset disabled for built-in data', await js('return document.getElementById("alias-reset").disabled'));
+
+    // A colour nobody knows is cut from the standard sheet ...
+    await js('document.getElementById("paste-box").open = true; document.getElementById("paste").value = arguments[0]', '製造番号\tPI\tW\tH\t数量\t色\t板厚\n900001\t77131000\t892\t571\t4\tZZ-1\t0.5\n');
+    await d.findElement(By.css('[data-tab="input"]')).click();
+    await d.findElement(By.id('btn-paste')).click();
+    await d.wait(async () => (await text('#input-name')) === '貼り付け入力', 10000);
+    await d.findElement(By.id('btn-run')).click();
+    await d.wait(until.elementLocated(By.css('#result .report .sheetcard')), 10000);
+    const unknownColour = await js('return [...document.querySelectorAll("#result .sheetcard header strong")].map(e => e.textContent)');
+    check('unknown colour falls back to the standard sheet', unknownColour.every(t => t.startsWith('ZZ-1 ')), JSON.stringify(unknownColour));
+
+    // ... until the table says which material it is cut from.
+    await d.findElement(By.css('[data-tab="aliases"]')).click();
+    check('alias tab names the material without stock', (await text('#alias-needs')).includes('ZZ-1 t0.5'), (await text('#alias-needs')).replace(/\n/g, ' '));
+    await d.findElement(By.id('alias-add')).click();
+    const typeAlias = (key, value) => js('const i = document.querySelector("#alias-rows tr:last-child [data-key=" + JSON.stringify(arguments[0]) + "]"); i.value = arguments[1]; i.dispatchEvent(new Event("change", { bubbles: true }))', key, value);
+    await typeAlias('alias', 'ZZ-1');
+    await sleep(500);
+    check('half-filled alias row is not saved yet', (await text('#alias-status')).includes('両方を入力') && (await text('#tab-aliases-count')) === '31件', await text('#alias-status'));
+    await typeAlias('material', 'KW90');
+    await d.wait(async () => (await text('#tab-aliases-count')) === '32件', 8000);
+    await d.wait(async () => (await js('return [...document.querySelectorAll("#result .sheetcard header strong")].every(e => e.textContent.startsWith("KW90 "))')), 10000);
+    const mapped = await js('return [...document.querySelectorAll("#result .sheetcard header strong")].map(e => e.textContent)');
+    check('alias makes the colour use registered stock, and the result follows', mapped.length > 0 && mapped.every(t => t.startsWith('KW90 0.5X')), JSON.stringify(mapped));
+    check('alias edits are kept on this PC', (await text('#alias-status')) === 'このPCに保存した対応表を使用中' && !(await js('return document.getElementById("alias-reset").disabled')), await text('#alias-status'));
+    check('alias hint is gone once the material has stock', await js('return document.getElementById("alias-needs").hidden'));
+    check('master panel says the colour table was edited', (await text('#master-source')) === '内蔵データ + このPCで編集した色と材質の対応表', await text('#master-source'));
+    await shot('10_aliases');
+
+    // A duplicate name is refused and nothing is stored.
+    await d.findElement(By.id('alias-add')).click();
+    await typeAlias('alias', 'ｚｚ-1');
+    await typeAlias('material', 'SECC');
+    await sleep(900);
+    check('duplicate alias is rejected', (await js('return !document.getElementById("toast").hidden && document.getElementById("toast").classList.contains("app-error")')) && (await text('#toast')).includes('重複') && (await text('#tab-aliases-count')) === '32件', await text('#toast'));
+
+    await d.findElement(By.id('alias-reset')).click();
+    await d.wait(async () => (await text('#tab-aliases-count')) === '31件', 8000);
+    await sleep(800);
+    const afterReset = await js('return [...document.querySelectorAll("#result .sheetcard header strong")].map(e => e.textContent)');
+    check('reset goes back to the built-in names', (await js('return document.querySelectorAll("#alias-rows tr").length')) === 31 && afterReset.every(t => t.startsWith('ZZ-1 ')) && (await js('return document.getElementById("alias-reset").disabled')), JSON.stringify(afterReset));
 
     // Master folder: a remembered folder is used on start and for the run.
     const master = path.join(work, 'master');
@@ -273,11 +343,14 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     await sleep(500);
     const kw90 = await js('return [...document.querySelectorAll("#result .sheetcard header strong")].map(e => e.textContent).filter(t => t.startsWith("KW90"))');
     check('optimization uses the folder inventory', kw90.length > 0 && kw90.every(t => t === 'KW90 0.5X1000X2000'), JSON.stringify([...new Set(kw90)]));
+    // The side panel scrolls; bring the button fully into view before clicking it.
+    await js('document.getElementById("btn-master-reset").scrollIntoView({ block: "center" })');
+    await sleep(200);
     await d.findElement(By.id('btn-master-reset')).click();
     await d.wait(async () => (await text('#master-stock')) === '162件', 8000);
     await sleep(1500);
     const back = await js('return [...document.querySelectorAll("#result .cards .card b")].map(b => b.textContent)');
-    check('reset to built-in master re-runs', (await text('#master-source')) === '内蔵データ' && back[1] === '134' && (await js('return localStorage.getItem("cutopt.masterFolder")')) === null, JSON.stringify(back));
+    check('reset to built-in master re-runs', (await text('#master-source')) === '内蔵データ' && back[1] === '135' && (await js('return localStorage.getItem("cutopt.masterFolder")')) === null, JSON.stringify(back));
     await shot('08_final');
 
     console.log(failures === 0 ? 'ALL PASSED' : `${failures} FAILED`);

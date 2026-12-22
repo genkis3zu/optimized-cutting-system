@@ -8,6 +8,9 @@ pub const MIN_PANEL_SIZE: f64 = 50.0;
 pub const MAX_PANEL_WIDTH: f64 = 1500.0;
 /// Largest finished panel height (mm).
 pub const MAX_PANEL_HEIGHT: f64 = 3100.0;
+/// Smallest edge of an unused remainder worth keeping (mm). Anything narrower
+/// than the smallest panel is scrap.
+pub const MIN_OFFCUT_SIZE: f64 = MIN_PANEL_SIZE;
 /// Standard sheet used when the inventory has no stock for a material.
 pub const STANDARD_SHEET: (f64, f64) = (1500.0, 3100.0);
 
@@ -55,14 +58,23 @@ fn default_true() -> bool {
 
 impl Panel {
     /// Check the finished size against the shop limits.
+    ///
+    /// The limits are those of the sheet: 1500 wide, 3100 long. A panel that
+    /// may be turned only has to fit one way round, so a 1932 × 171 strip is
+    /// accepted; with rotation off its width has to be within 1500.
     pub fn validate(&self) -> Result<(), String> {
-        if !(MIN_PANEL_SIZE..=MAX_PANEL_WIDTH).contains(&self.width) {
-            return Err(format!(
-                "幅 {}mm は {}〜{}mm の範囲外です",
-                self.width, MIN_PANEL_SIZE, MAX_PANEL_WIDTH
-            ));
-        }
-        if !(MIN_PANEL_SIZE..=MAX_PANEL_HEIGHT).contains(&self.height) {
+        let fits = |width: f64, height: f64| {
+            (MIN_PANEL_SIZE..=MAX_PANEL_WIDTH).contains(&width)
+                && (MIN_PANEL_SIZE..=MAX_PANEL_HEIGHT).contains(&height)
+        };
+        let turned_fits = self.allow_rotation && fits(self.height, self.width);
+        if !fits(self.width, self.height) && !turned_fits {
+            if !(MIN_PANEL_SIZE..=MAX_PANEL_WIDTH).contains(&self.width) {
+                return Err(format!(
+                    "幅 {}mm は {}〜{}mm の範囲外です",
+                    self.width, MIN_PANEL_SIZE, MAX_PANEL_WIDTH
+                ));
+            }
             return Err(format!(
                 "高さ {}mm は {}〜{}mm の範囲外です",
                 self.height, MIN_PANEL_SIZE, MAX_PANEL_HEIGHT
@@ -166,6 +178,43 @@ impl Algorithm {
     }
 }
 
+/// Which stock size to cut next when a material has several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StockChoice {
+    /// The sheet with the least waste. May use many short sheets.
+    #[default]
+    Yield,
+    /// The sheet that takes the most pieces. Fewer sheets and cuts.
+    Pieces,
+}
+
+impl StockChoice {
+    pub const ALL: [StockChoice; 2] = [StockChoice::Yield, StockChoice::Pieces];
+
+    /// Name used in settings files and on the command line.
+    pub fn key(self) -> &'static str {
+        match self {
+            StockChoice::Yield => "yield",
+            StockChoice::Pieces => "pieces",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<StockChoice> {
+        StockChoice::ALL
+            .into_iter()
+            .find(|c| c.key().eq_ignore_ascii_case(key.trim()))
+    }
+
+    /// Name shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            StockChoice::Yield => "歩留まり優先",
+            StockChoice::Pieces => "枚数優先",
+        }
+    }
+}
+
 /// Optimizer settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -180,6 +229,8 @@ pub struct Settings {
     pub default_sheet: Option<(f64, f64)>,
     #[serde(default)]
     pub algorithm: Algorithm,
+    #[serde(default)]
+    pub stock_choice: StockChoice,
 }
 
 impl Default for Settings {
@@ -190,6 +241,7 @@ impl Default for Settings {
             allow_rotation: true,
             default_sheet: Some(STANDARD_SHEET),
             algorithm: Algorithm::Auto,
+            stock_choice: StockChoice::Yield,
         }
     }
 }
@@ -236,6 +288,22 @@ impl Cut {
     }
 }
 
+/// Unused rectangle left on a cut sheet (残材). Coordinates are mm from the
+/// bottom-left corner, like [`Placement`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Offcut {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Offcut {
+    pub fn area(&self) -> f64 {
+        self.w * self.h
+    }
+}
+
 /// One cut sheet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SheetLayout {
@@ -245,6 +313,11 @@ pub struct SheetLayout {
     pub used_area: f64,
     /// used_area / sheet area, 0..=1.
     pub efficiency: f64,
+    /// What is left of the sheet once every piece is cut out: the pieces the
+    /// cut list ends up with that are not panels, largest first. Only
+    /// remainders with both edges of at least [`MIN_OFFCUT_SIZE`] are listed.
+    #[serde(default)]
+    pub offcuts: Vec<Offcut>,
 }
 
 impl SheetLayout {

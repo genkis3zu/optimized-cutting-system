@@ -35,6 +35,14 @@ impl MasterPaths {
             .or(self.data_dir.as_ref())
             .map(|dir| dir.join(INVENTORY_FILE))
     }
+
+    /// Where an edited material name table is written, by the same rule.
+    pub fn mapping_target(&self) -> Option<PathBuf> {
+        self.folder
+            .as_ref()
+            .or(self.data_dir.as_ref())
+            .map(|dir| dir.join(MAPPING_FILE))
+    }
 }
 
 /// Which copy of a master file is in use.
@@ -58,6 +66,9 @@ pub struct MasterInfo {
     /// Files taken from the folder.
     pub from_folder: Vec<String>,
     pub inventory_source: Source,
+    /// Entries of the material name table (色と材質の対応).
+    pub aliases: usize,
+    pub mapping_source: Source,
     /// Files that were found but could not be used.
     pub problems: Vec<String>,
 }
@@ -107,6 +118,8 @@ pub fn load(paths: &MasterPaths) -> (Catalog, MasterInfo) {
         folder: paths.folder.as_ref().map(|f| f.display().to_string()),
         from_folder: Vec::new(),
         inventory_source: Source::Builtin,
+        aliases: 0,
+        mapping_source: Source::Builtin,
         problems: Vec::new(),
     };
     if let Some(dir) = &paths.folder {
@@ -124,7 +137,7 @@ pub fn load(paths: &MasterPaths) -> (Catalog, MasterInfo) {
         Inventory::from_json,
         &mut info,
     );
-    let (materials, _) = read_file(
+    let (materials, mapping_source) = read_file(
         paths,
         MAPPING_FILE,
         BUILTIN_MAPPING,
@@ -136,6 +149,8 @@ pub fn load(paths: &MasterPaths) -> (Catalog, MasterInfo) {
     info.stock_sizes = inventory.len();
     info.stock_enabled = inventory.sheets().iter().filter(|s| s.enabled).count();
     info.inventory_source = inventory_source;
+    info.aliases = materials.len();
+    info.mapping_source = mapping_source;
     (
         Catalog {
             pi,
@@ -258,6 +273,81 @@ pub fn reset_inventory(paths: &MasterPaths) -> Result<(), String> {
     Ok(())
 }
 
+/// One line of the material name table (色と材質の対応) as the window edits it:
+/// what an order calls the material, and the stock material it is cut from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AliasRow {
+    pub alias: String,
+    pub material: String,
+}
+
+/// The material name table in use, for the window.
+pub fn alias_rows(paths: &MasterPaths) -> Vec<AliasRow> {
+    let (catalog, _) = load(paths);
+    rows_of_mapping(&catalog.materials)
+}
+
+pub fn rows_of_mapping(materials: &MaterialMap) -> Vec<AliasRow> {
+    materials
+        .entries()
+        .iter()
+        .map(|(alias, material)| AliasRow {
+            alias: alias.clone(),
+            material: material.clone(),
+        })
+        .collect()
+}
+
+/// Check the rows and turn them into a material map. Rows that are entirely
+/// empty are dropped; a row with only one side filled in is an error.
+pub fn mapping_of(rows: &[AliasRow]) -> Result<MaterialMap, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut pairs = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let (alias, material) = (row.alias.trim(), row.material.trim());
+        if alias.is_empty() && material.is_empty() {
+            continue;
+        }
+        let row_no = i + 1;
+        if alias.is_empty() {
+            return Err(format!("{row_no}行目: 色・別名を入力してください"));
+        }
+        if material.is_empty() {
+            return Err(format!("{row_no}行目 ({alias}): 材質を入力してください"));
+        }
+        if !seen.insert(MaterialMap::key(alias)) {
+            return Err(format!("{row_no}行目: {alias} が重複しています"));
+        }
+        pairs.push((alias.to_string(), material.to_string()));
+    }
+    Ok(MaterialMap::from_entries(pairs))
+}
+
+/// Check and store the material name table. Nothing is written when a row is invalid.
+pub fn save_mapping(paths: &MasterPaths, rows: &[AliasRow]) -> Result<(), String> {
+    let mapping = mapping_of(rows)?;
+    let target = paths
+        .mapping_target()
+        .ok_or_else(|| "色と材質の対応表の保存先が決まっていません".to_string())?;
+    if let Some(dir) = target.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
+    }
+    fs::write(&target, mapping.to_json())
+        .map_err(|e| format!("{} に保存できません: {e}", target.display()))
+}
+
+/// Drop the edits kept on this PC so the built-in table is used again. A file
+/// in the user's own folder is never deleted.
+pub fn reset_mapping(paths: &MasterPaths) -> Result<(), String> {
+    let Some(path) = paths.data_dir.as_ref().map(|d| d.join(MAPPING_FILE)) else {
+        return Ok(());
+    };
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("{} を削除できません: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Read a material table file the user picked: the JSON master format or a
 /// CSV/TSV table with headers.
 pub fn parse_inventory_file(text: &str) -> Result<(Inventory, Vec<String>), String> {
@@ -290,6 +380,81 @@ mod tests {
             folder: Some(dir.to_path_buf()),
             data_dir: None,
         }
+    }
+
+    #[test]
+    fn alias_table_is_edited_and_reset() {
+        let data = temp_dir("aliases");
+        let paths = MasterPaths {
+            folder: None,
+            data_dir: Some(data.clone()),
+        };
+
+        let (catalog, info) = load(&paths);
+        assert_eq!(info.mapping_source, Source::Builtin);
+        assert_eq!(info.aliases, catalog.materials.len());
+        // From the shop's output: colour KWN-20 is cut from SE/E8, filed under SECC here.
+        assert_eq!(catalog.materials.canonical("KWN-20"), "SECC");
+        assert_eq!(catalog.materials.canonical("ｋｗｎ-20"), "SECC");
+
+        let mut rows = alias_rows(&paths);
+        assert!(rows.contains(&AliasRow {
+            alias: "KWN-20".to_string(),
+            material: "SECC".to_string()
+        }));
+        assert_eq!(catalog.materials.canonical("NT-99"), "NT-99");
+        rows.push(AliasRow {
+            alias: " NT-99 ".to_string(),
+            material: "KW90".to_string(),
+        });
+        // A row left empty in the window is not an entry.
+        rows.push(AliasRow {
+            alias: String::new(),
+            material: " ".to_string(),
+        });
+        save_mapping(&paths, &rows).unwrap();
+
+        let (catalog, info) = load(&paths);
+        assert_eq!(info.mapping_source, Source::Edited);
+        assert_eq!(info.aliases, rows.len() - 1);
+        assert_eq!(catalog.materials.canonical("nt-99"), "KW90");
+        // Stock registered as KW90 now serves NT-99 panels.
+        assert!(!catalog
+            .inventory
+            .stocks_for(
+                &catalog.materials,
+                &catalog.materials.canonical("NT-99"),
+                0.5
+            )
+            .is_empty());
+
+        reset_mapping(&paths).unwrap();
+        let (catalog, info) = load(&paths);
+        assert_eq!(info.mapping_source, Source::Builtin);
+        assert_eq!(catalog.materials.canonical("NT-99"), "NT-99");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn alias_rows_are_checked_before_saving() {
+        let row = |alias: &str, material: &str| AliasRow {
+            alias: alias.to_string(),
+            material: material.to_string(),
+        };
+        let error = |rows: &[AliasRow]| mapping_of(rows).unwrap_err();
+        assert!(error(&[row("KWN-20", "")]).contains("材質を入力"));
+        assert!(error(&[row("", "SECC")]).contains("色・別名を入力"));
+        // Full-width and lower-case spellings are the same name.
+        assert!(error(&[row("KWN-20", "SECC"), row("ｋｗｎ-20", "KW90")]).contains("重複"));
+
+        let data = temp_dir("aliases-invalid");
+        let paths = MasterPaths {
+            folder: None,
+            data_dir: Some(data.clone()),
+        };
+        assert!(save_mapping(&paths, &[row("KWN-20", "")]).is_err());
+        assert!(!data.join(MAPPING_FILE).exists());
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]

@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   allow_rotation: true,
   default_sheet: [1500, 3100],
   algorithm: "auto",
+  stock_choice: "yield",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +34,10 @@ const state = {
     thickness: null, // set by a material chip, together with the material filter
     history: [],
     source: "builtin",
+  },
+  aliases: {
+    rows: [], // { _id, alias, material }
+    nextId: 1,
   },
 };
 
@@ -147,6 +152,7 @@ function showSettings() {
   const s = state.settings;
   if (s.default_sheet) state.defaultSize = s.default_sheet;
   $("set-algorithm").value = s.algorithm;
+  $("set-stock-choice").value = s.stock_choice;
   $("set-kerf").value = s.kerf;
   $("set-margin").value = s.edge_margin;
   $("set-rotation").checked = s.allow_rotation;
@@ -181,6 +187,7 @@ function readSettings() {
     allow_rotation: $("set-rotation").checked,
     default_sheet: useDefault ? [width, height] : null,
     algorithm: $("set-algorithm").value || "auto",
+    stock_choice: $("set-stock-choice").value || "yield",
   };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
   return true;
@@ -204,8 +211,12 @@ function showMaster(info) {
     : `${info.stock_sizes}件 (使用 ${info.stock_enabled}件)`;
   const source = $("master-source");
   if (!info.folder) {
-    source.textContent = info.inventory_source === "edited"
-      ? "内蔵データ + このPCで編集した材料表"
+    const edited = [
+      info.inventory_source === "edited" && "材料表",
+      info.mapping_source === "edited" && "色と材質の対応表",
+    ].filter(Boolean);
+    source.textContent = edited.length > 0
+      ? `内蔵データ + このPCで編集した${edited.join("・")}`
       : "内蔵データ";
   } else if (info.from_folder.length === 0) {
     source.textContent = `内蔵データ (${info.folder} に該当ファイルなし)`;
@@ -225,6 +236,14 @@ function showMaster(info) {
     folder: "フォルダの材料表を使用中",
   }[info.inventory_source];
   $("tab-materials-count").textContent = `${info.stock_enabled}/${info.stock_sizes}件`;
+
+  $("alias-reset").disabled = info.mapping_source !== "edited";
+  $("alias-status").textContent = {
+    builtin: "内蔵の対応表を使用中",
+    edited: "このPCに保存した対応表を使用中",
+    folder: "フォルダの対応表を使用中",
+  }[info.mapping_source];
+  $("tab-aliases-count").textContent = `${info.aliases}件`;
 }
 
 async function refreshMaster() {
@@ -238,6 +257,7 @@ async function setMasterFolder(folder) {
   else localStorage.removeItem(MASTER_KEY);
   await refreshMaster();
   await loadMaterials();
+  await loadAliases();
   await refreshBlocks();
   if (state.hasResult) run();
 }
@@ -349,6 +369,7 @@ function renderMaterials() {
   showMaterialSummary();
   $("mat-undo").disabled = m.history.length === 0;
   renderNeeds();
+  renderAliasChoices();
 }
 
 function showMaterialSummary() {
@@ -385,6 +406,7 @@ function renderNeeds() {
     });
     return chip;
   }));
+  renderAliasNeeds();
 }
 
 function pushHistory() {
@@ -656,6 +678,125 @@ async function resetMaterials() {
   toast("内蔵の材料表に戻しました。「元に戻す」で編集内容を復元できます。");
 }
 
+// ---------- colour / alias table ----------
+
+function setAliasRows(rows) {
+  const a = state.aliases;
+  a.rows = rows.map((row) => ({ ...row, _id: a.nextId++ }));
+}
+
+async function loadAliases() {
+  const rows = await call("alias_rows", { folder: state.masterFolder });
+  if (!rows) return;
+  setAliasRows(rows);
+  renderAliases();
+}
+
+function aliasRowElement(row) {
+  const input = (key, label, list) => {
+    const field = el("input", {
+      type: "text",
+      value: row[key],
+      dataset: { key },
+      spellcheck: false,
+      ariaLabel: label,
+    });
+    // `list` is a read-only property of the element, so it goes in as an attribute.
+    if (list) field.setAttribute("list", list);
+    return el("td", {}, field);
+  };
+  return el("tr", { dataset: { id: String(row._id) } },
+    input("alias", "色・別名"),
+    input("material", "材質", "alias-materials"),
+    el("td", { class: "app-center" },
+      el("button", { type: "button", class: "app-delete", title: "この行を削除", ariaLabel: "この行を削除" }, "×")));
+}
+
+function renderAliases() {
+  const a = state.aliases;
+  const body = $("alias-rows");
+  if (a.rows.length === 0) {
+    body.replaceChildren(el("tr", {}, el("td", { colSpan: 3, class: "app-empty" },
+      "対応がありません。「行を追加」で登録してください。")));
+  } else {
+    body.replaceChildren(...a.rows.map(aliasRowElement));
+  }
+  $("alias-summary").textContent = `${a.rows.length}件`;
+  renderAliasNeeds();
+}
+
+/** Materials the stock table knows, offered while typing the material. */
+function renderAliasChoices() {
+  const blocks = [...new Set(state.materials.rows.map((r) => r.block).filter(Boolean))].sort(compareValues);
+  $("alias-materials").replaceChildren(...blocks.map((b) => el("option", { value: b })));
+}
+
+/** Material blocks of the input that no ticked stock size serves: the names to add here. */
+function renderAliasNeeds() {
+  const box = $("alias-needs");
+  const missing = state.blocks.filter((b) => b.stock_sizes === 0);
+  box.hidden = missing.length === 0;
+  if (missing.length === 0) return;
+  box.replaceChildren(
+    el("span", { class: "app-muted" }, "今回の入力で、使える鋼板がない材質: "),
+    ...missing.map((b) => el("span", { class: "app-need app-short" }, `${b.material} t${b.thickness} ・ ${b.pieces}個`)),
+    el("span", { class: "app-muted" }, " 色の名前であれば、下の表に対応を追加してください。"));
+}
+
+let aliasTimer = null;
+let aliasSeq = 0;
+function saveAliasesSoon() {
+  clearTimeout(aliasTimer);
+  $("alias-status").textContent = "保存中…";
+  aliasTimer = setTimeout(saveAliases, 300);
+}
+
+async function saveAliases() {
+  clearTimeout(aliasTimer);
+  const seq = ++aliasSeq;
+  const rows = state.aliases.rows.map(({ _id, ...row }) => row);
+  // A row still being typed (one side empty) is kept on screen and saved once complete.
+  if (rows.some((r) => (r.alias.trim() === "") !== (r.material.trim() === ""))) {
+    $("alias-status").textContent = "色・別名と材質の両方を入力すると保存されます";
+    return;
+  }
+  const saved = await call("save_aliases", { folder: state.masterFolder, rows });
+  if (seq !== aliasSeq) return;
+  if (!saved) {
+    $("alias-status").textContent = "保存できませんでした";
+    return;
+  }
+  showMaster(saved.info);
+  $("alias-summary").textContent = `${saved.rows.length}件`;
+  // The names decide which stock sizes serve which panels.
+  await loadMaterials();
+  await refreshBlocks();
+  if (state.hasResult) run();
+}
+
+function onAliasChange(event) {
+  const input = event.target.closest("input[data-key]");
+  if (!input) return;
+  const id = Number(input.closest("tr").dataset.id);
+  const row = state.aliases.rows.find((r) => r._id === id);
+  if (!row) return;
+  row[input.dataset.key] = input.value.trim();
+  input.value = row[input.dataset.key];
+  saveAliasesSoon();
+}
+
+async function resetAliases() {
+  const saved = await call("reset_aliases", { folder: state.masterFolder });
+  if (!saved) return;
+  setAliasRows(saved.rows);
+  renderAliases();
+  showMaster(saved.info);
+  await loadMaterials();
+  await refreshBlocks();
+  if (state.hasResult) run();
+  toast("内蔵の対応表に戻しました。");
+}
+
 // ---------- input ----------
 
 function updateRunButton(settingsValid = true) {
@@ -668,6 +809,7 @@ function selectTab(name) {
   }
   $("pane-input").hidden = name !== "input";
   $("pane-materials").hidden = name !== "materials";
+  $("pane-aliases").hidden = name !== "aliases";
   $("pane-result").hidden = name !== "result";
   $("result-actions").hidden = name !== "result";
 }
@@ -794,9 +936,9 @@ async function run() {
   state.hasResult = true;
   document.querySelector('.app-tab[data-tab="result"]').disabled = false;
   $("tab-result-count").textContent = `${output.sheets}枚 ・ ${pct(output.efficiency)}`;
-  // A rerun caused by editing the material table leaves the user on that tab.
-  const editingMaterials = !$("pane-materials").hidden;
-  if (firstRun || !editingMaterials) selectTab("result");
+  // A rerun caused by editing the material or colour table leaves the user on that tab.
+  const editingMaster = !$("pane-materials").hidden || !$("pane-aliases").hidden;
+  if (firstRun || !editingMaster) selectTab("result");
   // A message about an earlier run no longer applies.
   hideToast();
   const unplaced = output.requested - output.placed;
@@ -848,7 +990,7 @@ function wire() {
     if (await setInput({ name: "貼り付け入力", text })) $("paste-box").open = false;
   });
 
-  for (const id of ["set-algorithm", "set-kerf", "set-margin", "set-rotation", "set-default-on", "set-default-w", "set-default-h"]) {
+  for (const id of ["set-algorithm", "set-stock-choice", "set-kerf", "set-margin", "set-rotation", "set-default-on", "set-default-w", "set-default-h"]) {
     $(id).addEventListener("input", onSettingsChanged);
   }
 
@@ -923,6 +1065,27 @@ function wire() {
   }
   $("btn-print").addEventListener("click", () => window.print());
 
+  // Colour / alias table
+  const aliasRows = $("alias-rows");
+  aliasRows.addEventListener("change", onAliasChange);
+  aliasRows.addEventListener("click", (event) => {
+    const button = event.target.closest(".app-delete");
+    if (!button) return;
+    const id = Number(button.closest("tr").dataset.id);
+    state.aliases.rows = state.aliases.rows.filter((r) => r._id !== id);
+    renderAliases();
+    saveAliasesSoon();
+  });
+  $("alias-add").addEventListener("click", () => {
+    const a = state.aliases;
+    const row = { _id: a.nextId++, alias: "", material: "" };
+    a.rows.push(row);
+    renderAliases();
+    const input = $("alias-rows").querySelector(`tr[data-id="${row._id}"] input[data-key="alias"]`);
+    if (input) input.focus();
+  });
+  $("alias-reset").addEventListener("click", resetAliases);
+
   $("compare").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-algorithm]");
     if (!button) return;
@@ -973,10 +1136,14 @@ async function start() {
   const choices = (await call("algorithms")) || [];
   $("set-algorithm").replaceChildren(...choices.map((c) => el("option", { value: c.key }, c.label)));
   if (!choices.some((c) => c.key === state.settings.algorithm)) state.settings.algorithm = "auto";
+  const stockChoices = (await call("stock_choices")) || [];
+  $("set-stock-choice").replaceChildren(...stockChoices.map((c) => el("option", { value: c.key }, c.label)));
+  if (!stockChoices.some((c) => c.key === state.settings.stock_choice)) state.settings.stock_choice = "yield";
   showSettings();
   wire();
   await refreshMaster();
   await loadMaterials();
+  await loadAliases();
   document.body.classList.remove("app-loading");
 }
 

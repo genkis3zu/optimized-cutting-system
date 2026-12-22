@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use cutopt_core::{
     material_blocks, optimize, parse_panels, report, Algorithm, AlgorithmSummary, BlockNeed,
-    Catalog, Inventory, Panel, Settings, Solution,
+    Catalog, Inventory, Panel, Settings, Solution, StockChoice,
 };
 use serde::Serialize;
 
@@ -57,6 +57,17 @@ pub fn algorithm_choices() -> Vec<AlgorithmChoice> {
         .map(|a| AlgorithmChoice {
             key: a.key(),
             label: a.label(),
+        })
+        .collect()
+}
+
+/// The choices for how the next stock size is picked.
+pub fn stock_choices() -> Vec<AlgorithmChoice> {
+    StockChoice::ALL
+        .into_iter()
+        .map(|c| AlgorithmChoice {
+            key: c.key(),
+            label: c.label(),
         })
         .collect()
 }
@@ -157,6 +168,7 @@ pub enum ExportKind {
     Html,
     Tsv,
     Stocks,
+    Offcuts,
     Json,
 }
 
@@ -166,6 +178,7 @@ impl ExportKind {
             "html" => Ok(ExportKind::Html),
             "tsv" => Ok(ExportKind::Tsv),
             "stocks" => Ok(ExportKind::Stocks),
+            "offcuts" => Ok(ExportKind::Offcuts),
             "json" => Ok(ExportKind::Json),
             other => Err(format!("未対応の保存形式です: {other}")),
         }
@@ -174,7 +187,7 @@ impl ExportKind {
     pub fn extension(self) -> &'static str {
         match self {
             ExportKind::Html => "html",
-            ExportKind::Tsv | ExportKind::Stocks => "tsv",
+            ExportKind::Tsv | ExportKind::Stocks | ExportKind::Offcuts => "tsv",
             ExportKind::Json => "json",
         }
     }
@@ -184,15 +197,17 @@ impl ExportKind {
             ExportKind::Html => "HTMLレポート",
             ExportKind::Tsv => "パネル別TSV",
             ExportKind::Stocks => "使用鋼板一覧TSV",
+            ExportKind::Offcuts => "未使用の残材TSV",
             ExportKind::Json => "結果JSON",
         }
     }
 
-    /// Added to the file name so the two TSV files do not overwrite each other.
+    /// Added to the file name so the TSV files do not overwrite each other.
     fn suffix(self) -> &'static str {
         match self {
             ExportKind::Tsv => " パネル別",
             ExportKind::Stocks => " 使用鋼板",
+            ExportKind::Offcuts => " 残材",
             ExportKind::Html | ExportKind::Json => "",
         }
     }
@@ -208,6 +223,7 @@ pub fn export_content(
         ExportKind::Html => Ok(report::html_report(solution, title)),
         ExportKind::Tsv => Ok(report::panel_tsv(solution)),
         ExportKind::Stocks => Ok(report::stock_tsv(solution)),
+        ExportKind::Offcuts => Ok(report::offcut_tsv(solution)),
         ExportKind::Json => serde_json::to_string_pretty(solution).map_err(|e| e.to_string()),
     }
 }
@@ -247,10 +263,10 @@ mod tests {
         let (catalog, _) = master::load(&master::MasterPaths::default());
         let sample = sample_input();
         let preview = preview(&sample.text, &catalog).unwrap();
-        assert_eq!(preview.panels.len(), 65);
-        assert_eq!(preview.pieces, 473);
-        assert_eq!(preview.warnings.len(), 1);
-        assert_eq!(preview.blocks.iter().map(|b| b.pieces).sum::<u32>(), 473);
+        assert_eq!(preview.panels.len(), 66);
+        assert_eq!(preview.pieces, 477);
+        assert!(preview.warnings.is_empty());
+        assert_eq!(preview.blocks.iter().map(|b| b.pieces).sum::<u32>(), 477);
         let kw90 = preview
             .blocks
             .iter()
@@ -271,7 +287,7 @@ mod tests {
             &catalog,
         )
         .unwrap();
-        assert_eq!((output.placed, output.requested), (473, 473));
+        assert_eq!((output.placed, output.requested), (477, 477));
         assert_eq!(output.sheets, solution.total_sheets);
         assert!(output.body.starts_with(r#"<div class="report">"#));
         assert!(output.body.ends_with("</div>"));
@@ -281,13 +297,17 @@ mod tests {
         assert!(html.starts_with("<!DOCTYPE html>") && html.contains(&output.body));
         let tsv = export_content(&solution, "x", ExportKind::Tsv).unwrap();
         assert!(tsv.starts_with("製番\t"));
+        let offcuts = export_content(&solution, "x", ExportKind::Offcuts).unwrap();
+        assert!(offcuts.starts_with("材質\t板厚\t鋼板サイズ\t資材コード\t残材W\t残材H\t"));
+        assert!(offcuts.lines().count() > 1);
+        assert!(output.body.contains("未使用の残材"));
         let stocks = export_content(&solution, "x", ExportKind::Stocks).unwrap();
         assert!(stocks.starts_with("材質\t板厚\t鋼板サイズ"));
 
         // The comparison lists every algorithm; the chosen one matches the result.
         assert_eq!(output.comparison.len(), 4);
         assert_eq!(output.comparison[0].sheets, output.sheets);
-        assert!(output.comparison.iter().all(|c| c.pieces_requested == 473));
+        assert!(output.comparison.iter().all(|c| c.pieces_requested == 477));
         let ffd = Settings {
             algorithm: Algorithm::Ffd,
             ..Settings::default()
@@ -298,7 +318,7 @@ mod tests {
         assert!(by_ffd.body.contains("アルゴリズム FFD"));
         let json = export_content(&solution, "x", ExportKind::Json).unwrap();
         let back: Solution = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.pieces_placed, 473);
+        assert_eq!(back.pieces_placed, 477);
     }
 
     #[test]
@@ -370,6 +390,32 @@ mod tests {
     }
 
     #[test]
+    fn stock_choice_is_offered_and_changes_the_plan() {
+        let keys: Vec<_> = stock_choices().iter().map(|c| c.key).collect();
+        assert_eq!(keys, ["yield", "pieces"]);
+
+        let (catalog, _) = master::load(&master::MasterPaths::default());
+        let sample = sample_input();
+        // The window sends the key; older saved settings have none.
+        let by_pieces: Settings = serde_json::from_str(
+            r#"{"kerf":3,"edge_margin":0,"allow_rotation":true,"default_sheet":[1500,3100],"algorithm":"auto","stock_choice":"pieces"}"#,
+        )
+        .unwrap();
+        let old: Settings = serde_json::from_str(
+            r#"{"kerf":3,"edge_margin":0,"allow_rotation":true,"default_sheet":[1500,3100],"algorithm":"auto"}"#,
+        )
+        .unwrap();
+        assert_eq!(old, Settings::default());
+
+        let (fewer, output) = run(&sample.text, "t", &by_pieces, &catalog).unwrap();
+        let (default, _) = run(&sample.text, "t", &old, &catalog).unwrap();
+        assert!(fewer.total_sheets < default.total_sheets);
+        assert!(output.body.contains("鋼板の選び方 枚数優先"));
+        // The comparison keeps the chosen stock rule for every algorithm.
+        assert!(output.comparison.iter().all(|c| c.pieces_placed == 477));
+    }
+
+    #[test]
     fn export_names() {
         assert_eq!(
             export_file_name("切断計画 input.txt", ExportKind::Html),
@@ -383,6 +429,11 @@ mod tests {
             export_file_name("計画", ExportKind::Stocks),
             "計画 使用鋼板.tsv"
         );
+        assert_eq!(
+            export_file_name("計画", ExportKind::Offcuts),
+            "計画 残材.tsv"
+        );
+        assert_eq!(ExportKind::parse("offcuts"), Ok(ExportKind::Offcuts));
         assert_eq!(export_file_name("  ", ExportKind::Json), "切断計画.json");
         assert!(ExportKind::parse("pdf").is_err());
 
