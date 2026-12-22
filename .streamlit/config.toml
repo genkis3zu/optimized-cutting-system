@@ -1,0 +1,10 @@
+# アプリの表示設定（リポジトリのルートから streamlit run したときに読み込まれます）
+
+[theme]
+# 日本語を読みやすく表示するためのフォント指定。
+# Noto Sans JP（streamlit_app/app.py が Google Fonts から読み込む）を使い、
+# 読み込めない環境（オフライン等）ではOSの日本語フォント
+# （游ゴシック / メイリオ / ヒラギノ）で表示します。
+# 指定しない場合、Streamlit 既定の欧文フォントに日本語の字形がないため、
+# ブラウザ任せのフォント（環境によっては中国語系の字形）で表示されます。
+font = "'Noto Sans JP', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', sans-serif"

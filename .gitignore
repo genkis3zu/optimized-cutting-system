@@ -96,8 +96,8 @@ ehthumbs.db
 Thumbs.db
 nul
 
-# Streamlit
-.streamlit/
+# Streamlit (config.toml is tracked; secrets are not)
+.streamlit/secrets.toml
 
 # Project specific
 *.log

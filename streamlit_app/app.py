@@ -265,6 +265,19 @@ def run_demo():
             st.error(f"デモの実行に失敗しました: {str(e)}")
             st.info("必要なモジュールが利用できるか確認してください。")
 
+def load_japanese_font():
+    """
+    Load Noto Sans JP for every page (the font stack itself is set in .streamlit/config.toml).
+
+    Without network access the import simply fails and the OS fonts listed
+    after it in the config are used.
+    """
+    st.html("""
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700&display=swap');
+    </style>
+    """)
+
 def main():
     """
     Entrypoint: route between the home page and the page files under views/
@@ -273,6 +286,8 @@ def main():
     pages/ directory, and a page URL opened directly on a freshly started server
     would then show the file names instead of the titles below.
     """
+    load_japanese_font()
+
     pages = [
         st.Page(home, title="ホーム", icon="🏠", default=True),
         st.Page("views/01_🔧_Panel_Input.py", title="パネル入力", icon="🔧"),
