@@ -4,7 +4,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use cutopt_core::{plan, report, Algorithm, Catalog, Inventory, MaterialMap, PiTable, Settings};
+use cutopt_core::{
+    plan, report, Algorithm, Catalog, Inventory, MaterialMap, PiTable, Settings, StockChoice,
+};
 
 /// 鋼板切断最適化 (ギロチンカット)
 #[derive(Parser, Debug)]
@@ -45,6 +47,10 @@ struct Args {
     #[arg(long, default_value = "auto")]
     algorithm: String,
 
+    /// 鋼板サイズの選び方: yield (歩留まり優先) / pieces (枚数優先)
+    #[arg(long, default_value = "yield")]
+    stock_choice: String,
+
     /// 在庫にない材質に使う鋼板サイズ (例 1500x3100)。none で未配置にする
     #[arg(long, default_value = "1500x3100", value_name = "WxH")]
     default_sheet: String,
@@ -64,6 +70,10 @@ struct Args {
     /// 使用鋼板一覧TSV (鋼板サイズごとの枚数) の出力先
     #[arg(long, value_name = "FILE")]
     stock_tsv: Option<PathBuf>,
+
+    /// 未使用の残材TSV (使われずに残る部分の寸法と枚数) の出力先
+    #[arg(long, value_name = "FILE")]
+    offcut_tsv: Option<PathBuf>,
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -130,6 +140,12 @@ fn run(args: Args) -> Result<bool, String> {
                 args.algorithm
             )
         })?,
+        stock_choice: StockChoice::parse(&args.stock_choice).ok_or_else(|| {
+            format!(
+                "鋼板の選び方 '{}' は yield / pieces のいずれかで指定してください",
+                args.stock_choice
+            )
+        })?,
     };
 
     let mut catalog = Catalog::default();
@@ -171,6 +187,10 @@ fn run(args: Args) -> Result<bool, String> {
         let json = serde_json::to_string_pretty(&solution).map_err(|e| e.to_string())?;
         write(path, &json)?;
         println!("JSON: {}", path.display());
+    }
+    if let Some(path) = &args.offcut_tsv {
+        write(path, &report::offcut_tsv(&solution))?;
+        println!("未使用の残材TSV: {}", path.display());
     }
     if let Some(path) = &args.stock_tsv {
         write(path, &report::stock_tsv(&solution))?;

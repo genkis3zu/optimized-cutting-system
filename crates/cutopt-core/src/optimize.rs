@@ -2,15 +2,16 @@
 //!
 //! Panels are grouped into material blocks (material + thickness). Each block
 //! is cut one sheet at a time: every stock size of the block is packed with
-//! the pieces still open, and the sheet with the best yield is kept.
+//! the pieces still open, and the best sheet is kept (least waste, or most
+//! pieces when sheets are to be saved).
 
 use std::collections::BTreeMap;
 
 use crate::catalog::{Inventory, MaterialMap, PiTable};
 use crate::guillotine::{FitRule, Orientation, Piece, Placed, SheetPacker, SplitRule, Strategy};
 use crate::model::{
-    fmt_mm, Algorithm, Cut, MaterialResult, Panel, Placement, Settings, SheetLayout, Solution,
-    StockSheet, Unplaced, EPS,
+    fmt_mm, Algorithm, Cut, MaterialResult, Offcut, Panel, Placement, Settings, SheetLayout,
+    Solution, StockChoice, StockSheet, Unplaced, EPS, MIN_OFFCUT_SIZE,
 };
 
 /// Master data used by [`optimize`].
@@ -130,6 +131,8 @@ struct PackedSheet {
     taken: Vec<u32>,
     cuts: Vec<Cut>,
     used_area: f64,
+    /// Remainders of the sheet as `(x, y, w, h)`.
+    offcuts: Vec<(f64, f64, f64, f64)>,
 }
 
 /// Optimize all panels. Never fails: problems end up in `Solution::warnings`
@@ -365,18 +368,24 @@ fn optimize_block(
             }
         }
     }
-    // Most pieces placed, then least sheet area, then lowest cost.
+    // Most pieces placed, then (when sheets are to be saved) fewest sheets,
+    // then least sheet area, then lowest cost.
     let score = |c: &(Vec<SheetLayout>, Vec<Open>)| {
         let left: u32 = c.1.iter().map(|o| o.count).sum();
+        let sheets = match settings.stock_choice {
+            StockChoice::Pieces => c.0.len(),
+            StockChoice::Yield => 0,
+        };
         let area: f64 = c.0.iter().map(|s| s.stock.area()).sum();
         let cost: f64 = c.0.iter().map(|s| s.stock.cost).sum();
-        (left, area, cost)
+        (left, sheets, area, cost)
     };
     let mut best = 0;
     for i in 1..candidates.len() {
         let (a, b) = (score(&candidates[i]), score(&candidates[best]));
-        let better = a.0 < b.0
-            || (a.0 == b.0 && (a.1 < b.1 - EPS || ((a.1 - b.1).abs() <= EPS && a.2 < b.2 - EPS)));
+        let better = (a.0, a.1) < (b.0, b.1)
+            || ((a.0, a.1) == (b.0, b.1)
+                && (a.2 < b.2 - EPS || ((a.2 - b.2).abs() <= EPS && a.3 < b.3 - EPS)));
         if better {
             best = i;
         }
@@ -408,7 +417,8 @@ fn optimize_block(
 }
 
 /// Cut the open pieces of one block sheet by sheet: every stock size is
-/// packed with what is still open and the sheet with the best yield is kept.
+/// packed with what is still open and the best sheet is kept, by yield or by
+/// number of pieces as `Settings::stock_choice` says.
 /// Returns the sheets and whatever could not be cut because stock ran out.
 fn cut_block(
     panels: &[Panel],
@@ -433,8 +443,17 @@ fn cut_block(
             let better = match &best {
                 None => true,
                 Some((_, b, by)) => {
-                    yield_ > by + 1e-9
-                        || ((yield_ - by).abs() <= 1e-9 && packed.used_area > b.used_area + EPS)
+                    let higher_yield = yield_ > by + 1e-9;
+                    let same_yield = (yield_ - by).abs() <= 1e-9;
+                    match settings.stock_choice {
+                        StockChoice::Yield => {
+                            higher_yield || (same_yield && packed.used_area > b.used_area + EPS)
+                        }
+                        StockChoice::Pieces => {
+                            packed.placed.len() > b.placed.len()
+                                || (packed.placed.len() == b.placed.len() && higher_yield)
+                        }
+                    }
                 }
             };
             if better {
@@ -469,6 +488,11 @@ fn cut_block(
             cuts: packed.cuts,
             used_area: packed.used_area,
             efficiency: yield_,
+            offcuts: packed
+                .offcuts
+                .iter()
+                .map(|&(x, y, w, h)| Offcut { x, y, w, h })
+                .collect(),
         });
 
         for (entry, used) in open.iter_mut().zip(&packed.taken) {
@@ -532,6 +556,7 @@ fn pack_sheet(
         };
         if better {
             best = Some(PackedSheet {
+                offcuts: packer.offcuts(MIN_OFFCUT_SIZE),
                 placed: packer.placed,
                 taken,
                 cuts: packer.cuts,
@@ -864,6 +889,105 @@ mod tests {
         let solution = run(vec![small, long_off]);
         assert_eq!(solution.pieces_placed, 0);
         assert_eq!(solution.materials[0].unplaced[0].quantity, 4);
+    }
+
+    #[test]
+    fn what_is_left_of_a_sheet_is_reported_as_offcuts() {
+        // Two 1268 × 612 blanks on a 1268 × 2062 sheet leave a 1268 × 832 strip
+        // (2062 - 2 × 612 - 2 × 3 for the blade).
+        let panels = [panel("A", 1268.0, 612.0, 2, "KW90", 0.5)];
+        let catalog = Catalog {
+            inventory: Inventory::from_sheets(vec![stock("L", "KW90", 0.5, 1268.0, 2062.0, 999)]),
+            ..Catalog::default()
+        };
+        let solution = optimize(&panels, &catalog, &Settings::default());
+        assert_valid(&solution);
+        let sheet = &solution.materials[0].sheets[0];
+        assert_eq!(
+            sheet.offcuts,
+            [Offcut {
+                x: 0.0,
+                y: 1230.0,
+                w: 1268.0,
+                h: 832.0
+            }]
+        );
+
+        // An exact fit leaves nothing, and slivers under 50 mm are not listed.
+        let panels = [
+            panel("FULL", 968.0, 612.0, 1, "KW90", 0.5),
+            panel("SLIVER", 940.0, 2030.0, 1, "KW90", 0.6),
+        ];
+        let catalog = Catalog {
+            inventory: Inventory::from_sheets(vec![
+                stock("S", "KW90", 0.5, 968.0, 612.0, 999),
+                stock("T", "KW90", 0.6, 968.0, 2062.0, 999),
+            ]),
+            ..Catalog::default()
+        };
+        let solution = optimize(&panels, &catalog, &Settings::default());
+        assert_valid(&solution);
+        for block in &solution.materials {
+            assert!(block.sheets[0].offcuts.is_empty(), "{}", block.thickness);
+        }
+    }
+
+    #[test]
+    fn leftover_of_a_sheet_takes_other_panel_sizes() {
+        // From the shop's output: 2 × 1268 × 612 on a 1268 × 2062 sheet, and
+        // 2 × 589 × 612 (marked 残材/多数子 there) from what that sheet leaves.
+        let panels = [
+            panel("LARGE", 1268.0, 612.0, 2, "KW90", 0.5),
+            panel("SMALL", 589.0, 612.0, 2, "KW90", 0.5),
+        ];
+        let catalog = Catalog {
+            inventory: Inventory::from_sheets(vec![stock("L", "KW90", 0.5, 1268.0, 2062.0, 999)]),
+            ..Catalog::default()
+        };
+        let solution = optimize(&panels, &catalog, &Settings::default());
+        assert_valid(&solution);
+        assert_eq!(solution.total_sheets, 1);
+        assert_eq!(solution.pieces_placed, 4);
+    }
+
+    #[test]
+    fn stock_choice_trades_sheets_for_yield() {
+        // 18 blanks of 968 × 612: 18 exact-size sheets waste nothing, long
+        // sheets take 4 each (5 sheets, some waste).
+        let panels = [panel("A", 968.0, 612.0, 18, "KW90", 0.5)];
+        let catalog = Catalog {
+            inventory: Inventory::from_sheets(vec![
+                stock("EXACT", "KW90", 0.5, 968.0, 612.0, 999),
+                stock("LONG", "KW90", 0.5, 968.0, 2500.0, 999),
+            ]),
+            ..Catalog::default()
+        };
+        let kerf_free = Settings {
+            kerf: 0.0,
+            ..Settings::default()
+        };
+
+        let by_yield = optimize(&panels, &catalog, &kerf_free);
+        assert_valid(&by_yield);
+        assert_eq!(by_yield.total_sheets, 18);
+        assert!((by_yield.efficiency - 1.0).abs() < 1e-9);
+
+        let by_pieces = optimize(
+            &panels,
+            &catalog,
+            &Settings {
+                stock_choice: StockChoice::Pieces,
+                ..kerf_free
+            },
+        );
+        assert_valid(&by_pieces);
+        assert_eq!(by_pieces.pieces_placed, 18);
+        assert_eq!(by_pieces.total_sheets, 5);
+        assert!(by_pieces.materials[0]
+            .sheets
+            .iter()
+            .take(4)
+            .all(|s| s.stock.code == "LONG" && s.placements.len() == 4));
     }
 
     #[test]

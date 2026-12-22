@@ -333,7 +333,7 @@ mod tests {
             "id,width,height,quantity,material,thickness\n\
              ok,500,600,1,SGCC,6\n\
              tiny,10,600,1,SGCC,6\n\
-             wide,2000,300,1,SGCC,6\n\
+             wide,3200,300,1,SGCC,6\n\
              nan,abc,300,1,SGCC,6\n\
              zero,500,600,0,SGCC,6\n",
         )
@@ -341,6 +341,21 @@ mod tests {
         assert_eq!(out.panels.len(), 1);
         assert_eq!(out.warnings.len(), 4);
         assert!(out.warnings[0].starts_with("3行目"));
+    }
+
+    #[test]
+    fn panel_that_fits_when_turned_is_accepted_unless_rotation_is_off() {
+        let out = parse_panels(
+            "id,width,height,quantity,material,thickness,rotation\n\
+             strip,1932,171,4,SGCC,0.5,1\n\
+             fixed,1932,171,4,SGCC,0.5,0\n\
+             square,1600,1600,1,SGCC,0.5,1\n",
+        )
+        .unwrap();
+        let ids: Vec<&str> = out.panels.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["strip"]);
+        assert_eq!(out.warnings.len(), 2);
+        assert!(out.warnings[0].contains("幅 1932mm"));
     }
 
     #[test]
