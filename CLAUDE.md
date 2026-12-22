@@ -4,9 +4,40 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Steel Cutting Optimization System - A Streamlit-based application for optimizing steel panel cutting operations with guillotine cut constraints. The system minimizes material waste while respecting real-world manufacturing constraints.
+Steel Cutting Optimization System: optimizes steel panel cutting with guillotine cut constraints, choosing stock sheet sizes per material to minimize waste.
 
-## Development Commands
+**The project is being rebuilt in Rust.** New work goes into the Cargo workspace under `crates/`. The Python/Streamlit code (`app.py`, `pages/`, `streamlit_app/`, `core/`, `cutting/`, `ui/`, `tests/` …) is kept for reference only and is broken: its last commit deleted `core/optimizer.py` and `core/algorithms/`, so most of it no longer imports.
+
+## Rust Workspace
+
+```bash
+# Build
+cargo build --release
+
+# Test, lint, format
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all
+
+# Run on the sample order with the real master data
+./target/release/cutopt sample_data/input.txt --pi data/pi_codes.json \
+  --inventory config/material_inventory.json --mapping config/material_mapping.json \
+  --html out/report.html
+```
+
+- `crates/cutopt-core`: library with no file or network I/O (text in, data out), so it can also be built for WebAssembly or used from a server
+  - `parse.rs`: panel lists from shop TSV (Japanese headers), CSV, JSON
+  - `catalog.rs`: PI codes (blank expansion), material aliases, stock inventory, read from the existing JSON files in `data/` and `config/`
+  - `guillotine.rs`: single-sheet guillotine packer and `check_layout`, the validity check the tests rely on
+  - `optimize.rs`: material blocks and stock size selection
+  - `report.rs`: console summary, per-panel TSV, HTML report with SVG sheet drawings
+- `crates/cutopt-cli`: the `cutopt` binary
+
+Material blocks are (material, thickness); sheets never mix blocks. Every layout must pass `check_layout`. User-facing text is Japanese.
+
+The sections below describe the legacy Python version. The business constraints in them still apply.
+
+## Development Commands (legacy Python)
 
 ### Setup and Installation
 ```bash

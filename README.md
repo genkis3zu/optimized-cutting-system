@@ -1,5 +1,44 @@
 # 鋼板切断最適化システム / Steel Cutting Optimization System
 
+> **Rust版へ移行中です。** 新しい実装は `crates/` にあります。Streamlit版 (`app.py`, `pages/`, `streamlit_app/`, `core/` など) は最後のコミットで最適化エンジンが削除されたままで、最適化を最後まで実行できません。参照用に残しています。
+
+## Rust版 (cutopt)
+
+パネル一覧を読み、材質ごとに在庫の鋼板サイズを選んでギロチンカットで配置し、HTMLレポート・JSON・TSVを出力するCLIです。
+
+```bash
+cargo build --release
+```
+
+```bash
+./target/release/cutopt sample_data/input.txt \
+  --pi data/pi_codes.json \
+  --inventory config/material_inventory.json \
+  --mapping config/material_mapping.json \
+  --html out/report.html --json out/result.json --tsv out/result.tsv
+```
+
+- 入力: 製造データのTSV (製造番号 / PI / W / H / 数量 / 色 / 板厚 …)、見出しあり・なしのCSV、JSON
+- PIコードで完成寸法を展開寸法に変換し、材質名は `material_mapping.json` で在庫の表記に読み替えます
+- 在庫にある鋼板サイズごとに1枚分を詰め、歩留まりが最も高いサイズを採用する、を繰り返します
+- 在庫のない材質は標準鋼板 1500×3100 で計算します (`--default-sheet none` で未配置扱い)
+- 主なオプション: `--kerf 3` (切断代mm)、`--margin 0` (端部余白mm)、`--no-rotation`
+- 未配置が残ると終了コード 2 を返します
+
+| クレート | 役割 |
+|---|---|
+| `crates/cutopt-core` | パーサ、PI展開、ギロチン配置、母材選択、レポート生成。ファイルI/Oなし |
+| `crates/cutopt-cli` | `cutopt` コマンド |
+
+```bash
+cargo test --workspace
+```
+
+---
+
+以下は旧Streamlit版の説明です。
+
+
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![Streamlit](https://img.shields.io/badge/streamlit-1.28+-red.svg)](https://streamlit.io/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)

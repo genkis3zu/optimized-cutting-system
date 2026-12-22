@@ -1,0 +1,28 @@
+//! Steel panel cutting optimization with guillotine cuts.
+//!
+//! The crate does no file or network I/O: callers hand in text and get data
+//! back, so the same code runs in a CLI, a server or WebAssembly.
+//!
+//! ```
+//! use cutopt_core::{optimize, parse_panels, Catalog, Settings};
+//!
+//! let input = parse_panels("id,width,height,quantity,material,thickness\nA,968,712,12,SGCC,6.0\n").unwrap();
+//! let solution = optimize(&input.panels, &Catalog::default(), &Settings::default());
+//! assert_eq!(solution.total_sheets, 2);
+//! ```
+
+pub mod catalog;
+pub mod guillotine;
+pub mod model;
+pub mod optimize;
+pub mod parse;
+pub mod report;
+pub mod text;
+
+pub use catalog::{Inventory, MaterialMap, PiCode, PiTable};
+pub use model::{
+    Cut, CutDirection, MaterialResult, Panel, Placement, Settings, SheetLayout, Solution,
+    StockSheet, Unplaced,
+};
+pub use optimize::{optimize, Catalog};
+pub use parse::{parse_panels, ParseOutput};

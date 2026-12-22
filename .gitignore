@@ -114,3 +114,5 @@ exports/temp_*
 
 # Claude Code specific
 .claude/settings.local.json
+# Rust
+/target/

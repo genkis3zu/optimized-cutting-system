@@ -1,0 +1,400 @@
+//! Human readable output: console summary, per-panel TSV and an HTML report
+//! with a drawing of every sheet.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use crate::model::{fmt_mm, CutDirection, MaterialResult, SheetLayout, Solution};
+
+/// Sheets of one block that share stock size and layout, with their count.
+pub struct Pattern<'a> {
+    pub sheet: &'a SheetLayout,
+    pub count: usize,
+}
+
+/// Group identical sheets of a block, keeping first-seen order.
+pub fn patterns(block: &MaterialResult) -> Vec<Pattern<'_>> {
+    let mut seen: Vec<(String, Pattern)> = Vec::new();
+    for sheet in &block.sheets {
+        let mut key = sheet.stock.code.clone();
+        for p in &sheet.placements {
+            let _ = write!(key, "|{}:{}:{}:{}:{}", p.panel, p.x, p.y, p.w, p.h);
+        }
+        match seen.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, pattern)) => pattern.count += 1,
+            None => seen.push((key, Pattern { sheet, count: 1 })),
+        }
+    }
+    seen.into_iter().map(|(_, p)| p).collect()
+}
+
+/// For every panel: the stock sizes its pieces are cut from, as
+/// `(stock label, stock code, pieces)`.
+pub fn panel_stocks(solution: &Solution) -> Vec<Vec<(String, String, u32)>> {
+    let mut per_panel: Vec<BTreeMap<(String, String), u32>> =
+        vec![BTreeMap::new(); solution.panels.len()];
+    for block in &solution.materials {
+        for sheet in &block.sheets {
+            for p in &sheet.placements {
+                *per_panel[p.panel]
+                    .entry((sheet.stock.label(), sheet.stock.code.clone()))
+                    .or_default() += 1;
+            }
+        }
+    }
+    per_panel
+        .into_iter()
+        .map(|m| m.into_iter().map(|((l, c), n)| (l, c, n)).collect())
+        .collect()
+}
+
+fn unplaced_total(solution: &Solution) -> u32 {
+    solution
+        .materials
+        .iter()
+        .flat_map(|m| &m.unplaced)
+        .map(|u| u.quantity)
+        .sum()
+}
+
+fn pct(v: f64) -> String {
+    format!("{:.1}%", v * 100.0)
+}
+
+fn yen(v: f64) -> String {
+    let digits = format!("{}", v.round() as i64);
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("¥{out}")
+}
+
+/// Short summary for the terminal.
+pub fn text_summary(solution: &Solution) -> String {
+    let mut out = String::new();
+    for block in &solution.materials {
+        let requested: u32 =
+            block.pieces_placed + block.unplaced.iter().map(|u| u.quantity).sum::<u32>();
+        let _ = writeln!(
+            out,
+            "{} t{}: 鋼板 {}枚 / 配置 {}/{} / 歩留まり {}",
+            block.material,
+            fmt_mm(block.thickness),
+            block.sheets.len(),
+            block.pieces_placed,
+            requested,
+            pct(block.efficiency)
+        );
+        let mut by_stock: BTreeMap<String, usize> = BTreeMap::new();
+        for sheet in &block.sheets {
+            *by_stock.entry(sheet.stock.label()).or_default() += 1;
+        }
+        for (label, count) in by_stock {
+            let _ = writeln!(out, "    {label} × {count}");
+        }
+        for u in &block.unplaced {
+            let _ = writeln!(
+                out,
+                "    未配置 {} × {}: {}",
+                u.panel_id, u.quantity, u.reason
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "合計: 鋼板 {}枚 / 配置 {}/{} / 歩留まり {} / 材料費 {}",
+        solution.total_sheets,
+        solution.pieces_placed,
+        solution.pieces_requested,
+        pct(solution.efficiency),
+        yen(solution.total_cost)
+    );
+    for warning in &solution.warnings {
+        let _ = writeln!(out, "注意: {warning}");
+    }
+    out
+}
+
+/// One row per input panel in the shop's result layout
+/// (製番, PIコード, 品名, W, H, NCNO, 数量, 色, 板厚, 展開H, 展開W, 鋼板サイズ, 資材コード, 枚取り).
+pub fn panel_tsv(solution: &Solution) -> String {
+    let stocks = panel_stocks(solution);
+    let mut out = String::from(
+        "製番\tPIコード\t品名\tW寸法\tH寸法\tNCNO\t数量\t色\t板厚\t展開H\t展開W\t鋼板サイズ\t資材コード\t配置数\n",
+    );
+    for (panel, used) in solution.panels.iter().zip(&stocks) {
+        let head = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            if panel.order_no.is_empty() {
+                &panel.id
+            } else {
+                &panel.order_no
+            },
+            panel.pi_code,
+            panel.name,
+            fmt_mm(panel.width),
+            fmt_mm(panel.height),
+            panel.nc_no,
+            panel.quantity,
+            panel.material,
+            fmt_mm(panel.thickness),
+            fmt_mm(panel.cut_height),
+            fmt_mm(panel.cut_width),
+        );
+        if used.is_empty() {
+            let _ = writeln!(out, "{head}\t未配置\t\t0");
+        }
+        for (label, code, pieces) in used {
+            let _ = writeln!(out, "{head}\t{label}\t{code}\t{pieces}");
+        }
+    }
+    out
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn piece_color(panel: usize) -> String {
+    format!("hsl({} 55% 72%)", (panel * 47 + 200) % 360)
+}
+
+/// SVG drawing of one sheet. The origin is the bottom-left corner, as on the
+/// shop floor.
+pub fn sheet_svg(solution: &Solution, sheet: &SheetLayout) -> String {
+    let (sw, sh) = (sheet.stock.width, sheet.stock.height);
+    let display_w = 250.0;
+    let display_h = display_w * sh / sw;
+    let mut svg = format!(
+        r#"<svg viewBox="0 0 {sw} {sh}" width="{display_w:.0}" height="{display_h:.0}" role="img" aria-label="{}">"#,
+        esc(&sheet.stock.label())
+    );
+    let _ = write!(
+        svg,
+        r#"<rect class="sheet" x="0" y="0" width="{sw}" height="{sh}"/>"#
+    );
+    for p in &sheet.placements {
+        let panel = &solution.panels[p.panel];
+        let y = sh - p.y - p.h;
+        let title = format!(
+            "{} {} / 切断 {}×{}{} / 位置 ({}, {})",
+            panel.id,
+            panel.name,
+            fmt_mm(p.w),
+            fmt_mm(p.h),
+            if p.rotated { " (90°回転)" } else { "" },
+            fmt_mm(p.x),
+            fmt_mm(p.y)
+        );
+        let _ = write!(
+            svg,
+            r#"<g><title>{}</title><rect class="piece" x="{}" y="{}" width="{}" height="{}" fill="{}"/>"#,
+            esc(&title),
+            p.x,
+            y,
+            p.w,
+            p.h,
+            piece_color(p.panel)
+        );
+        let font = (p.w / 9.0).min(p.h / 2.6).min(sw / 14.0);
+        if font * display_w / sw >= 6.5 {
+            let cx = p.x + p.w / 2.0;
+            let cy = y + p.h / 2.0;
+            let _ = write!(
+                svg,
+                r#"<text x="{cx}" y="{}" font-size="{font:.0}">{}</text><text x="{cx}" y="{}" font-size="{:.0}">{}×{}{}</text>"#,
+                cy - font * 0.15,
+                esc(&panel.id),
+                cy + font * 0.95,
+                font * 0.85,
+                fmt_mm(p.w),
+                fmt_mm(p.h),
+                if p.rotated { "↻" } else { "" }
+            );
+        }
+        svg.push_str("</g>");
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+const STYLE: &str = r#"
+:root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#e3e6ec; --accent:#1f6feb; --warn-bg:#fff6e0; --warn-ink:#7a5200; --sheet:#e9ecf1; --sheet-line:#8b95a5; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#12161c; --card:#1b212a; --ink:#e7ebf1; --muted:#9aa5b5; --line:#2c3440; --accent:#6ea8ff; --warn-bg:#3a2f12; --warn-ink:#ffd98a; --sheet:#262d38; --sheet-line:#5c6778; }
+}
+* { box-sizing: border-box; }
+body { margin:0; padding:24px; background:var(--bg); color:var(--ink); font:14px/1.6 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif; }
+h1 { font-size:22px; margin:0 0 4px; }
+h2 { font-size:17px; margin:32px 0 10px; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:baseline; }
+h2 small, .sub { color:var(--muted); font-weight:400; font-size:13px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin:18px 0; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+.card b { display:block; font-size:24px; line-height:1.3; font-variant-numeric:tabular-nums; }
+.card span { color:var(--muted); font-size:12px; }
+.warn { background:var(--warn-bg); color:var(--warn-ink); border-radius:10px; padding:10px 16px; margin:12px 0; }
+.warn ul { margin:4px 0; padding-left:20px; }
+.sheets { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:14px; }
+.sheetcard { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+.sheetcard header { display:flex; justify-content:space-between; gap:8px; align-items:baseline; margin-bottom:8px; }
+.sheetcard header strong { font-size:13px; }
+.count { background:var(--accent); color:#fff; border-radius:999px; padding:0 9px; font-size:12px; font-weight:700; white-space:nowrap; }
+.sheetcard svg { display:block; margin:0 auto 8px; max-width:100%; height:auto; }
+.sheet { fill:var(--sheet); stroke:var(--sheet-line); stroke-width:6; }
+.piece { stroke:#1c2430; stroke-width:4; }
+svg text { text-anchor:middle; fill:#1c2430; font-family:inherit; pointer-events:none; }
+.meta { color:var(--muted); font-size:12px; }
+details { margin-top:8px; font-size:12px; }
+summary { cursor:pointer; color:var(--accent); }
+ol { margin:6px 0 0; padding-left:22px; }
+.tablewrap { overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:10px; }
+table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
+th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+th { color:var(--muted); font-weight:600; font-size:12px; }
+td.n, th.n { text-align:right; }
+tr:last-child td { border-bottom:0; }
+.bad { color:#d1242f; font-weight:600; }
+@media print { body { padding:0; background:#fff; } .sheetcard, .card { break-inside:avoid; } details { display:none; } }
+"#;
+
+/// Self-contained HTML report.
+pub fn html_report(solution: &Solution, title: &str) -> String {
+    let mut h = String::new();
+    let s = &solution.settings;
+    let _ = write!(
+        h,
+        r#"<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{}</title><style>{STYLE}</style></head><body>"#,
+        esc(title)
+    );
+    let _ = write!(
+        h,
+        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {}</div>"#,
+        esc(title),
+        fmt_mm(s.kerf),
+        fmt_mm(s.edge_margin),
+        if s.allow_rotation { "可" } else { "不可" }
+    );
+
+    let unplaced = unplaced_total(solution);
+    let _ = write!(
+        h,
+        r#"<div class="cards"><div class="card"><b>{}</b><span>歩留まり</span></div><div class="card"><b>{}</b><span>使用鋼板(枚)</span></div><div class="card"><b>{} / {}</b><span>配置済み / 必要数</span></div><div class="card"><b{}>{}</b><span>未配置</span></div><div class="card"><b>{}</b><span>材料費</span></div></div>"#,
+        pct(solution.efficiency),
+        solution.total_sheets,
+        solution.pieces_placed,
+        solution.pieces_requested,
+        if unplaced > 0 { r#" class="bad""# } else { "" },
+        unplaced,
+        yen(solution.total_cost)
+    );
+
+    if !solution.warnings.is_empty() {
+        h.push_str(r#"<div class="warn"><strong>注意</strong><ul>"#);
+        for w in &solution.warnings {
+            let _ = write!(h, "<li>{}</li>", esc(w));
+        }
+        h.push_str("</ul></div>");
+    }
+
+    for block in &solution.materials {
+        let _ = write!(
+            h,
+            r#"<h2>{} t{} <small>鋼板 {}枚 ・ 配置 {}個 ・ 歩留まり {}</small></h2>"#,
+            esc(&block.material),
+            fmt_mm(block.thickness),
+            block.sheets.len(),
+            block.pieces_placed,
+            pct(block.efficiency)
+        );
+        if !block.unplaced.is_empty() {
+            h.push_str(r#"<div class="warn"><strong>未配置</strong><ul>"#);
+            for u in &block.unplaced {
+                let _ = write!(
+                    h,
+                    "<li>{} × {}: {}</li>",
+                    esc(&u.panel_id),
+                    u.quantity,
+                    esc(&u.reason)
+                );
+            }
+            h.push_str("</ul></div>");
+        }
+        h.push_str(r#"<div class="sheets">"#);
+        for pattern in patterns(block) {
+            let sheet = pattern.sheet;
+            let _ = write!(
+                h,
+                r#"<div class="sheetcard"><header><strong>{}</strong><span class="count">× {}枚</span></header>{}<div class="meta">資材コード {} ・ 歩留まり {} ・ {}個取り ・ 切断長 {}mm</div><details><summary>切断手順 ({}カット)</summary><ol>"#,
+                esc(&sheet.stock.label()),
+                pattern.count,
+                sheet_svg(solution, sheet),
+                esc(&sheet.stock.code),
+                pct(sheet.efficiency),
+                sheet.placements.len(),
+                fmt_mm(sheet.cut_length().round()),
+                sheet.cuts.len()
+            );
+            for cut in &sheet.cuts {
+                let line = match cut.direction {
+                    CutDirection::Horizontal => format!(
+                        "横切り: 下端から {}mm の位置 (X {}〜{})",
+                        fmt_mm(cut.position),
+                        fmt_mm(cut.from),
+                        fmt_mm(cut.to)
+                    ),
+                    CutDirection::Vertical => format!(
+                        "縦切り: 左端から {}mm の位置 (Y {}〜{})",
+                        fmt_mm(cut.position),
+                        fmt_mm(cut.from),
+                        fmt_mm(cut.to)
+                    ),
+                };
+                let _ = write!(h, "<li>{line}</li>");
+            }
+            h.push_str("</ol></details></div>");
+        }
+        h.push_str("</div>");
+    }
+
+    h.push_str(r#"<h2>パネル別の使用鋼板</h2><div class="tablewrap"><table><thead><tr><th>製番 / ID</th><th>PIコード</th><th>品名</th><th class="n">W</th><th class="n">H</th><th class="n">数量</th><th>色</th><th class="n">板厚</th><th class="n">展開W</th><th class="n">展開H</th><th>鋼板サイズ</th><th>資材コード</th><th class="n">配置数</th></tr></thead><tbody>"#);
+    let stocks = panel_stocks(solution);
+    for (panel, used) in solution.panels.iter().zip(&stocks) {
+        let head = format!(
+            r#"<td>{}</td><td>{}</td><td>{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td>{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td>"#,
+            esc(&panel.id),
+            esc(&panel.pi_code),
+            esc(&panel.name),
+            fmt_mm(panel.width),
+            fmt_mm(panel.height),
+            panel.quantity,
+            esc(&panel.material),
+            fmt_mm(panel.thickness),
+            fmt_mm(panel.cut_width),
+            fmt_mm(panel.cut_height)
+        );
+        if used.is_empty() {
+            let _ = write!(
+                h,
+                r#"<tr>{head}<td class="bad">未配置</td><td></td><td class="n">0</td></tr>"#
+            );
+        }
+        for (label, code, pieces) in used {
+            let _ = write!(
+                h,
+                r#"<tr>{head}<td>{}</td><td>{}</td><td class="n">{}</td></tr>"#,
+                esc(label),
+                esc(code),
+                pieces
+            );
+        }
+    }
+    h.push_str("</tbody></table></div></body></html>");
+    h
+}

@@ -1,0 +1,11 @@
+[package]
+name = "cutopt-core"
+description = "Guillotine cutting optimization for steel panels (no I/O, WASM friendly)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
