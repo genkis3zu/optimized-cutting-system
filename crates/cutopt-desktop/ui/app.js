@@ -4,18 +4,36 @@ const { invoke } = window.__TAURI__.core;
 
 const SETTINGS_KEY = "cutopt.settings";
 const MASTER_KEY = "cutopt.masterFolder";
-const DEFAULT_SETTINGS = { kerf: 3, edge_margin: 0, allow_rotation: true, default_sheet: [1500, 3100] };
+const DEFAULT_SETTINGS = {
+  kerf: 3,
+  edge_margin: 0,
+  allow_rotation: true,
+  default_sheet: [1500, 3100],
+  algorithm: "auto",
+};
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
   input: null, // { name, text }
+  panels: [],
+  panelSort: null, // { key, dir }
+  blocks: [], // material blocks of the input
   settings: loadSettings(),
   // Remembered so the size fields keep their value while the switch is off.
   defaultSize: [1500, 3100],
   masterFolder: localStorage.getItem(MASTER_KEY) || null,
   hasResult: false,
   runSeq: 0,
+  materials: {
+    rows: [], // { _id, enabled, code, material, thickness, width, height, cost, availability, block }
+    nextId: 1,
+    sort: null, // { key, dir }
+    shown: 0, // rows passing the filters
+    thickness: null, // set by a material chip, together with the material filter
+    history: [],
+    source: "builtin",
+  },
 };
 
 function loadSettings() {
@@ -54,26 +72,73 @@ async function call(command, args) {
   }
 }
 
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key === "dataset") Object.assign(node.dataset, value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children);
+  return node;
+}
+
 function cell(text, className) {
-  const td = document.createElement("td");
-  td.textContent = text;
-  if (className) td.className = className;
-  return td;
+  return el("td", className ? { class: className } : {}, text);
 }
 
 function listInto(container, title, items) {
   container.replaceChildren();
   container.hidden = items.length === 0;
   if (items.length === 0) return;
-  const strong = document.createElement("strong");
-  strong.textContent = title;
-  const ul = document.createElement("ul");
-  for (const item of items) {
-    const li = document.createElement("li");
-    li.textContent = item;
-    ul.append(li);
+  container.append(el("strong", {}, title), el("ul", {}, ...items.map((item) => el("li", {}, item))));
+}
+
+const yen = (value) => `¥${Math.round(value).toLocaleString("ja-JP")}`;
+const pct = (value) => `${(value * 100).toFixed(1)}%`;
+
+/** Numbers as typed in Japan: full-width digits and thousands separators are fine. */
+function parseNumber(text) {
+  const half = String(text).trim()
+    .replace(/[０-９．－]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[,，]/g, "");
+  if (half === "") return NaN;
+  const value = Number(half);
+  return Number.isFinite(value) ? value : NaN;
+}
+
+function compareValues(a, b) {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a ?? "").localeCompare(String(b ?? ""), "ja", { numeric: true });
+}
+
+/** Sorted copy; rows whose value is empty go last in either direction. */
+function sortedBy(rows, sort, valueOf) {
+  if (!sort) return rows.slice();
+  const empty = (v) => v === null || v === undefined || v === "";
+  return rows.slice().sort((x, y) => {
+    const a = valueOf(x, sort.key);
+    const b = valueOf(y, sort.key);
+    if (empty(a) || empty(b)) return empty(a) - empty(b);
+    return compareValues(a, b) * sort.dir;
+  });
+}
+
+/** Header click: ascending, descending, then back to the original order. */
+function nextSort(current, key) {
+  if (!current || current.key !== key) return { key, dir: 1 };
+  return current.dir === 1 ? { key, dir: -1 } : null;
+}
+
+function showSort(table, sort) {
+  for (const th of table.querySelectorAll("th[data-sort]")) {
+    if (sort && th.dataset.sort === sort.key) {
+      th.setAttribute("aria-sort", sort.dir === 1 ? "ascending" : "descending");
+    } else {
+      th.removeAttribute("aria-sort");
+    }
   }
-  container.append(strong, ul);
 }
 
 // ---------- settings ----------
@@ -81,6 +146,7 @@ function listInto(container, title, items) {
 function showSettings() {
   const s = state.settings;
   if (s.default_sheet) state.defaultSize = s.default_sheet;
+  $("set-algorithm").value = s.algorithm;
   $("set-kerf").value = s.kerf;
   $("set-margin").value = s.edge_margin;
   $("set-rotation").checked = s.allow_rotation;
@@ -114,6 +180,7 @@ function readSettings() {
     edge_margin: margin,
     allow_rotation: $("set-rotation").checked,
     default_sheet: useDefault ? [width, height] : null,
+    algorithm: $("set-algorithm").value || "auto",
   };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
   return true;
@@ -130,27 +197,39 @@ function onSettingsChanged() {
 
 // ---------- master ----------
 
-async function refreshMaster() {
-  const info = await call("master_info", { folder: state.masterFolder });
-  if (!info) return;
+function showMaster(info) {
   $("master-pi").textContent = `${info.pi_codes}件`;
-  $("master-stock").textContent = `${info.stock_sizes}件`;
+  $("master-stock").textContent = info.stock_enabled === info.stock_sizes
+    ? `${info.stock_sizes}件`
+    : `${info.stock_sizes}件 (使用 ${info.stock_enabled}件)`;
   const source = $("master-source");
   if (!info.folder) {
-    source.textContent = "内蔵データ";
+    source.textContent = info.inventory_source === "edited"
+      ? "内蔵データ + このPCで編集した材料表"
+      : "内蔵データ";
   } else if (info.from_folder.length === 0) {
     source.textContent = `内蔵データ (${info.folder} に該当ファイルなし)`;
   } else {
     source.textContent = `${info.folder} (${info.from_folder.join(", ")})`;
   }
   const problems = $("master-problems");
-  problems.replaceChildren(...info.problems.map((p) => {
-    const li = document.createElement("li");
-    li.textContent = p;
-    return li;
-  }));
+  problems.replaceChildren(...info.problems.map((p) => el("li", {}, p)));
   problems.hidden = info.problems.length === 0;
   $("btn-master-reset").hidden = !state.masterFolder;
+
+  state.materials.source = info.inventory_source;
+  $("mat-reset").disabled = info.inventory_source !== "edited";
+  $("mat-status").textContent = {
+    builtin: "内蔵の材料表を使用中",
+    edited: "このPCに保存した材料表を使用中",
+    folder: "フォルダの材料表を使用中",
+  }[info.inventory_source];
+  $("tab-materials-count").textContent = `${info.stock_enabled}/${info.stock_sizes}件`;
+}
+
+async function refreshMaster() {
+  const info = await call("master_info", { folder: state.masterFolder });
+  if (info) showMaster(info);
 }
 
 async function setMasterFolder(folder) {
@@ -158,7 +237,423 @@ async function setMasterFolder(folder) {
   if (folder) localStorage.setItem(MASTER_KEY, folder);
   else localStorage.removeItem(MASTER_KEY);
   await refreshMaster();
+  await loadMaterials();
+  await refreshBlocks();
   if (state.hasResult) run();
+}
+
+// ---------- materials table ----------
+
+const MAT_COLUMNS = [
+  { key: "enabled", type: "check" },
+  { key: "code", type: "text" },
+  { key: "material", type: "text", name: "材質" },
+  { key: "thickness", type: "number", name: "板厚", positive: true },
+  { key: "width", type: "number", name: "幅", positive: true },
+  { key: "height", type: "number", name: "高さ", positive: true },
+  { key: "area", type: "computed" },
+  { key: "cost", type: "number", name: "単価" },
+  { key: "availability", type: "int", name: "在庫数" },
+];
+const MAT_EDITABLE = MAT_COLUMNS.filter((c) => c.type !== "computed" && c.type !== "check").map((c) => c.key);
+
+const areaOf = (row) => (row.width * row.height) / 1e6;
+
+function matValue(row, key) {
+  if (key === "area") return areaOf(row);
+  if (key === "enabled") return row.enabled ? 0 : 1;
+  return row[key];
+}
+
+function matText(row, key) {
+  const value = row[key];
+  if (key === "area") return areaOf(row).toFixed(3);
+  return value === null || value === undefined ? "" : String(value);
+}
+
+function setMaterialRows(rows) {
+  const m = state.materials;
+  m.rows = rows.map((row) => ({ ...row, _id: m.nextId++ }));
+}
+
+async function loadMaterials() {
+  const rows = await call("inventory_rows", { folder: state.masterFolder });
+  if (!rows) return;
+  setMaterialRows(rows);
+  state.materials.history = [];
+  renderMaterials();
+}
+
+function visibleMaterials() {
+  const m = state.materials;
+  const search = $("mat-search").value.trim().toLowerCase();
+  const block = $("mat-filter").value;
+  const neededOnly = $("mat-needed").checked && state.blocks.length > 0;
+  const needed = new Set(state.blocks.map((b) => `${b.material.toUpperCase()}|${b.thickness}`));
+  const rows = m.rows.filter((row) => {
+    if (block && row.block !== block) return false;
+    if (block && m.thickness !== null && row.thickness !== m.thickness) return false;
+    if (neededOnly && !needed.has(`${row.block.toUpperCase()}|${row.thickness}`)) return false;
+    if (search && !`${row.code} ${row.material} ${row.block}`.toLowerCase().includes(search)) return false;
+    return true;
+  });
+  return sortedBy(rows, m.sort, matValue);
+}
+
+function materialRowElement(row) {
+  const tr = el("tr", { dataset: { id: String(row._id) }, class: row.enabled ? "" : "app-off" });
+  for (const column of MAT_COLUMNS) {
+    if (column.type === "check") {
+      tr.append(el("td", { class: "app-center" },
+        el("input", { type: "checkbox", checked: row.enabled, dataset: { key: "enabled" }, ariaLabel: "使用する" })));
+    } else if (column.type === "computed") {
+      tr.append(el("td", { class: "n app-readonly", dataset: { key: column.key } }, matText(row, column.key)));
+    } else {
+      const numeric = column.type !== "text";
+      tr.append(el("td", { class: numeric ? "n" : "" },
+        el("input", {
+          type: "text",
+          value: matText(row, column.key),
+          dataset: { key: column.key },
+          inputMode: numeric ? "decimal" : "text",
+          spellcheck: false,
+          ariaLabel: column.name || "資材コード",
+        })));
+    }
+  }
+  tr.append(el("td", { class: "app-center" },
+    el("button", { type: "button", class: "app-delete", title: "この行を削除", ariaLabel: "この行を削除" }, "×")));
+  return tr;
+}
+
+function renderMaterials() {
+  const m = state.materials;
+  // Material choices follow the table.
+  const filter = $("mat-filter");
+  const chosen = filter.value;
+  const blocks = [...new Set(m.rows.map((r) => r.block).filter(Boolean))].sort(compareValues);
+  filter.replaceChildren(el("option", { value: "" }, "すべての材質"), ...blocks.map((b) => el("option", { value: b }, b)));
+  filter.value = blocks.includes(chosen) ? chosen : "";
+  if (!filter.value) m.thickness = null;
+
+  const visible = visibleMaterials();
+  const body = $("mat-rows");
+  if (visible.length === 0) {
+    body.replaceChildren(el("tr", {}, el("td", { colSpan: MAT_COLUMNS.length + 1, class: "app-empty" },
+      m.rows.length === 0 ? "材料がありません。「行を追加」か「取り込む」で登録してください。" : "条件に合う材料がありません。")));
+  } else {
+    body.replaceChildren(...visible.map(materialRowElement));
+  }
+  showSort($("mat-table"), m.sort);
+  m.shown = visible.length;
+  showMaterialSummary();
+  $("mat-undo").disabled = m.history.length === 0;
+  renderNeeds();
+}
+
+function showMaterialSummary() {
+  const m = state.materials;
+  const enabled = m.rows.filter((r) => r.enabled).length;
+  $("mat-summary").textContent = `${m.rows.length}件中 ${m.shown}件を表示 ・ 使用 ${enabled}件`;
+}
+
+/** One chip per material block of the input, with the stock sizes serving it. */
+function renderNeeds() {
+  const box = $("mat-needs");
+  $("mat-needed-wrap").hidden = state.blocks.length === 0;
+  box.hidden = state.blocks.length === 0;
+  const current = $("mat-filter").value;
+  const m = state.materials;
+  box.replaceChildren(...state.blocks.map((b) => {
+    const active = current === b.material && m.thickness === b.thickness;
+    const short = b.stock_sizes === 0;
+    const chip = el("button", {
+      type: "button",
+      class: `app-need${short ? " app-short" : ""}`,
+      title: short ? "使用できる鋼板が材料表にありません" : "この材質で絞り込む",
+    }, `${b.material} t${b.thickness} ・ ${b.pieces}個 ・ ${short ? "鋼板なし" : `${b.stock_sizes}サイズ`}`);
+    chip.setAttribute("aria-pressed", String(active));
+    chip.addEventListener("click", () => {
+      const options = [...$("mat-filter").options].map((o) => o.value);
+      if (!options.includes(b.material)) {
+        toast(`${b.material} t${b.thickness} に使える鋼板は材料表にありません。`, true);
+        return;
+      }
+      $("mat-filter").value = active ? "" : b.material;
+      m.thickness = active ? null : b.thickness;
+      renderMaterials();
+    });
+    return chip;
+  }));
+}
+
+function pushHistory() {
+  const m = state.materials;
+  m.history.push(JSON.stringify(m.rows));
+  if (m.history.length > 30) m.history.shift();
+  $("mat-undo").disabled = false;
+}
+
+let saveTimer = null;
+let saveSeq = 0;
+/** Store the table shortly after the last change, then refresh what depends on it. */
+function saveMaterialsSoon() {
+  clearTimeout(saveTimer);
+  $("mat-status").textContent = "保存中…";
+  saveTimer = setTimeout(saveMaterials, 300);
+}
+
+async function saveMaterials() {
+  clearTimeout(saveTimer);
+  const seq = ++saveSeq;
+  const m = state.materials;
+  const ids = m.rows.map((r) => r._id);
+  const rows = m.rows.map(({ _id, ...row }) => row);
+  const saved = await call("save_inventory", { folder: state.masterFolder, rows });
+  if (seq !== saveSeq) return;
+  if (!saved) {
+    $("mat-status").textContent = "保存できませんでした";
+    return;
+  }
+  // Rows keep their place; only the material block comes from the backend.
+  const byId = new Map(m.rows.map((r) => [r._id, r]));
+  let blocksChanged = false;
+  saved.rows.forEach((row, i) => {
+    const mine = byId.get(ids[i]);
+    if (mine && mine.block !== row.block) {
+      mine.block = row.block;
+      blocksChanged = true;
+    }
+  });
+  showMaster(saved.info);
+  if (blocksChanged) renderMaterials();
+  await refreshBlocks();
+  if (state.hasResult) run();
+}
+
+function findRow(id) {
+  return state.materials.rows.find((r) => r._id === Number(id));
+}
+
+/** Check a typed value for a column. Returns { value } or { error }. */
+function parseCell(column, text) {
+  const trimmed = text.trim();
+  if (column.type === "text") {
+    if (column.key === "material" && trimmed === "") return { error: "材質を入力してください" };
+    return { value: trimmed };
+  }
+  if (column.type === "int") {
+    if (trimmed === "") return { value: null };
+    const value = parseNumber(trimmed);
+    if (!Number.isInteger(value) || value < 0) return { error: `${column.name}は 0 以上の整数か、空欄 (上限なし) で入力してください` };
+    return { value };
+  }
+  const value = parseNumber(trimmed);
+  if (Number.isNaN(value) || (column.positive ? value <= 0 : value < 0)) {
+    return { error: `${column.name}は${column.positive ? "正の" : " 0 以上の"}数値で入力してください` };
+  }
+  return { value };
+}
+
+function refreshRowCells(tr, row) {
+  tr.classList.toggle("app-off", !row.enabled);
+  for (const input of tr.querySelectorAll("input[type='text']")) {
+    if (document.activeElement !== input) input.value = matText(row, input.dataset.key);
+  }
+  tr.querySelector("[data-key='area']").textContent = matText(row, "area");
+}
+
+function onMaterialChange(event) {
+  const input = event.target;
+  const tr = input.closest("tr");
+  const row = tr && findRow(tr.dataset.id);
+  if (!row) return;
+  const key = input.dataset.key;
+  if (key === "enabled") {
+    pushHistory();
+    row.enabled = input.checked;
+  } else {
+    const column = MAT_COLUMNS.find((c) => c.key === key);
+    const parsed = parseCell(column, input.value);
+    if (parsed.error) {
+      toast(parsed.error, true);
+      input.value = matText(row, key);
+      return;
+    }
+    if (parsed.value === row[key]) {
+      input.value = matText(row, key);
+      return;
+    }
+    pushHistory();
+    row[key] = parsed.value;
+    input.value = matText(row, key);
+  }
+  refreshRowCells(tr, row);
+  showMaterialSummary();
+  saveMaterialsSoon();
+}
+
+function focusCell(tr, key) {
+  const input = tr && tr.querySelector(`input[data-key='${key}']`);
+  if (input) {
+    input.focus();
+    if (input.type === "text") input.select();
+  }
+}
+
+function onMaterialKeydown(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.dataset.key) return;
+  const tr = input.closest("tr");
+  if (event.key === "Enter" || event.key === "ArrowDown") {
+    event.preventDefault();
+    focusCell(tr.nextElementSibling, input.dataset.key);
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    focusCell(tr.previousElementSibling, input.dataset.key);
+  } else if (event.key === "Escape" && input.type === "text") {
+    const row = findRow(tr.dataset.id);
+    if (row) input.value = matText(row, input.dataset.key);
+    input.select();
+  }
+}
+
+function newMaterialRow() {
+  const block = $("mat-filter").value;
+  const thickness = state.materials.thickness;
+  const like = state.materials.rows.find((r) => r.block === block && (thickness === null || r.thickness === thickness));
+  return {
+    _id: state.materials.nextId++,
+    enabled: true,
+    code: "",
+    material: like ? like.material : block,
+    thickness: like ? like.thickness : 0.5,
+    width: 1000,
+    height: 2000,
+    cost: 0,
+    availability: null,
+    block,
+  };
+}
+
+/** A block copied from a spreadsheet goes in from the focused cell, row by row. */
+function onMaterialPaste(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.type !== "text" || !input.dataset.key) return;
+  const text = event.clipboardData ? event.clipboardData.getData("text") : "";
+  if (!/[\t\n]/.test(text.replace(/\r?\n$/, ""))) return; // a single value: normal paste
+  event.preventDefault();
+
+  const lines = text.replace(/\r/g, "").replace(/\n$/, "").split("\n").map((line) => line.split("\t"));
+  const startColumn = MAT_EDITABLE.indexOf(input.dataset.key);
+  const visible = visibleMaterials();
+  const startRow = visible.findIndex((r) => r._id === Number(input.closest("tr").dataset.id));
+  const m = state.materials;
+  const before = JSON.stringify(m.rows);
+  const errors = [];
+  let changed = 0;
+  let added = 0;
+
+  lines.forEach((cells, i) => {
+    let row = visible[startRow + i];
+    if (!row) {
+      row = newMaterialRow();
+      m.rows.push(row);
+      added += 1;
+    }
+    cells.forEach((value, j) => {
+      const key = MAT_EDITABLE[startColumn + j];
+      if (!key) return;
+      const column = MAT_COLUMNS.find((c) => c.key === key);
+      const parsed = parseCell(column, value);
+      if (parsed.error) {
+        errors.push(`${i + 1}行目: ${parsed.error}`);
+      } else if (parsed.value !== row[key]) {
+        row[key] = parsed.value;
+        changed += 1;
+      }
+    });
+  });
+
+  if (changed === 0 && added === 0) {
+    if (errors.length) toast(errors[0], true);
+    return;
+  }
+  m.history.push(before);
+  renderMaterials();
+  saveMaterialsSoon();
+  if (errors.length) {
+    toast(`${changed}セルを貼り付けました。入らなかった値が ${errors.length}件あります (${errors[0]})`, true);
+  } else {
+    toast(`${changed}セルを貼り付けました${added ? ` (${added}行を追加)` : ""}。`);
+  }
+}
+
+function setEnabledForVisible(enabled) {
+  const visible = visibleMaterials().filter((r) => r.enabled !== enabled);
+  if (visible.length === 0) return;
+  pushHistory();
+  for (const row of visible) row.enabled = enabled;
+  renderMaterials();
+  saveMaterialsSoon();
+}
+
+function undoMaterials() {
+  const m = state.materials;
+  const previous = m.history.pop();
+  if (!previous) return;
+  m.rows = JSON.parse(previous);
+  renderMaterials();
+  saveMaterialsSoon();
+}
+
+async function importMaterials() {
+  const imported = await call("import_inventory", { folder: state.masterFolder });
+  if (!imported) return;
+  if (imported.rows.length === 0) {
+    toast(`「${imported.name}」に読み込める行がありませんでした。${imported.warnings[0] || ""}`, true);
+    return;
+  }
+  $("import-title").textContent = `「${imported.name}」から ${imported.rows.length}件を読み込みました`;
+  listInto($("import-warnings"), "読み込めなかった行", imported.warnings);
+  const dialog = $("import-dialog");
+  const finish = (mode) => {
+    dialog.close();
+    if (!mode) return;
+    const m = state.materials;
+    pushHistory();
+    const rows = imported.rows.map((row) => ({ ...row, _id: m.nextId++ }));
+    m.rows = mode === "replace" ? rows : m.rows.concat(rows);
+    $("mat-search").value = "";
+    renderMaterials();
+    saveMaterialsSoon();
+    toast(`${rows.length}件を${mode === "replace" ? "置き換えました" : "追加しました"}。`);
+  };
+  $("import-replace").onclick = () => finish("replace");
+  $("import-append").onclick = () => finish("append");
+  $("import-cancel").onclick = () => finish(null);
+  dialog.showModal();
+}
+
+async function exportMaterials() {
+  const rows = state.materials.rows.map(({ _id, ...row }) => row);
+  const path = await call("export_inventory", { rows });
+  if (path) toast(`保存しました: ${path}`);
+}
+
+async function resetMaterials() {
+  clearTimeout(saveTimer);
+  saveSeq += 1;
+  const before = JSON.stringify(state.materials.rows);
+  const saved = await call("reset_inventory", { folder: state.masterFolder });
+  if (!saved) return;
+  state.materials.history.push(before);
+  setMaterialRows(saved.rows);
+  showMaster(saved.info);
+  renderMaterials();
+  await refreshBlocks();
+  if (state.hasResult) run();
+  toast("内蔵の材料表に戻しました。「元に戻す」で編集内容を復元できます。");
 }
 
 // ---------- input ----------
@@ -172,6 +667,7 @@ function selectTab(name) {
     tab.setAttribute("aria-selected", String(tab.dataset.tab === name));
   }
   $("pane-input").hidden = name !== "input";
+  $("pane-materials").hidden = name !== "materials";
   $("pane-result").hidden = name !== "result";
   $("result-actions").hidden = name !== "result";
 }
@@ -180,15 +676,35 @@ function clearResult() {
   state.hasResult = false;
   state.runSeq += 1;
   $("result").replaceChildren();
+  $("compare").hidden = true;
   $("tab-result-count").textContent = "";
   document.querySelector('.app-tab[data-tab="result"]').disabled = true;
 }
 
+function renderPanels() {
+  const rows = sortedBy(state.panels, state.panelSort, (p, key) => p[key]).map((p) => el("tr", {},
+    cell(p.id),
+    cell(p.name),
+    cell(p.pi_code),
+    cell(String(p.width), "n"),
+    cell(String(p.height), "n"),
+    cell(String(p.quantity), "n"),
+    cell(p.material || "(未指定)"),
+    cell(p.thickness ? String(p.thickness) : "", "n"),
+    cell(p.allow_rotation ? "可" : "不可"),
+  ));
+  $("panel-rows").replaceChildren(...rows);
+  showSort($("panel-table"), state.panelSort);
+}
+
 /** Take a new panel list, show it on the input tab. Returns true when it parsed. */
 async function setInput(input) {
-  const preview = await call("preview_input", { text: input.text });
+  const preview = await call("preview_input", { text: input.text, masterFolder: state.masterFolder });
   if (!preview) return false;
   state.input = input;
+  state.panels = preview.panels;
+  state.panelSort = null;
+  state.blocks = preview.blocks;
   clearResult();
   selectTab("input");
 
@@ -198,28 +714,22 @@ async function setInput(input) {
   $("input-summary").textContent = `${preview.panels.length}行 ・ 合計 ${preview.pieces}個`;
   $("tab-input-count").textContent = `${preview.panels.length}行`;
   listInto($("input-warnings"), "読み込めなかった行", preview.warnings);
-
-  const rows = preview.panels.map((p) => {
-    const tr = document.createElement("tr");
-    tr.append(
-      cell(p.id),
-      cell(p.name),
-      cell(p.pi_code),
-      cell(String(p.width), "n"),
-      cell(String(p.height), "n"),
-      cell(String(p.quantity), "n"),
-      cell(p.material || "(未指定)"),
-      cell(p.thickness ? String(p.thickness) : "", "n"),
-      cell(p.allow_rotation ? "可" : "不可"),
-    );
-    return tr;
-  });
-  $("panel-rows").replaceChildren(...rows);
+  renderPanels();
+  renderMaterials();
   updateRunButton(readSettings());
   if (preview.panels.length === 0) {
     toast("読み込めるパネルがありませんでした。注意の内容を確認してください。", true);
   }
   return preview.panels.length > 0;
+}
+
+/** The material blocks of the input depend on the material table too. */
+async function refreshBlocks() {
+  if (!state.input) return;
+  const preview = await call("preview_input", { text: state.input.text, masterFolder: state.masterFolder });
+  if (!preview) return;
+  state.blocks = preview.blocks;
+  renderNeeds();
 }
 
 async function openFile() {
@@ -234,6 +744,31 @@ async function dropFile(file) {
 }
 
 // ---------- run and result ----------
+
+function renderComparison(comparison) {
+  const current = state.settings.algorithm;
+  const rows = comparison.map((c) => {
+    const isCurrent = c.algorithm === current;
+    const action = isCurrent
+      ? el("span", { class: "app-chosen" }, "選択中")
+      : el("button", { type: "button", dataset: { algorithm: c.algorithm } }, "この方式にする");
+    return el("tr", { class: isCurrent ? "app-current" : "", dataset: { algorithm: c.algorithm } },
+      cell(c.label),
+      cell(`${c.sheets}枚`, "n"),
+      cell(pct(c.efficiency), "n"),
+      cell(`${c.pieces_placed} / ${c.pieces_requested}`, "n"),
+      cell(yen(c.cost), "n"),
+      el("td", {}, action));
+  });
+  const table = el("table", { class: "app-table" },
+    el("thead", {}, el("tr", {},
+      el("th", {}, "アルゴリズム"), el("th", { class: "n" }, "鋼板"), el("th", { class: "n" }, "歩留まり"),
+      el("th", { class: "n" }, "配置 / 必要数"), el("th", { class: "n" }, "材料費"), el("th", {}, ""))),
+    el("tbody", {}, ...rows));
+  const box = $("compare");
+  box.replaceChildren(el("h2", {}, "アルゴリズム比較"), el("div", { class: "app-tablewrap" }, table));
+  box.hidden = false;
+}
 
 async function run() {
   if (!state.input || !readSettings()) return;
@@ -254,11 +789,14 @@ async function run() {
 
   // The markup is built and escaped by the Rust report module.
   $("result").innerHTML = output.body;
+  renderComparison(output.comparison);
+  const firstRun = !state.hasResult;
   state.hasResult = true;
   document.querySelector('.app-tab[data-tab="result"]').disabled = false;
-  $("tab-result-count").textContent =
-    `${output.sheets}枚 ・ ${(output.efficiency * 100).toFixed(1)}%`;
-  selectTab("result");
+  $("tab-result-count").textContent = `${output.sheets}枚 ・ ${pct(output.efficiency)}`;
+  // A rerun caused by editing the material table leaves the user on that tab.
+  const editingMaterials = !$("pane-materials").hidden;
+  if (firstRun || !editingMaterials) selectTab("result");
   // A message about an earlier run no longer applies.
   hideToast();
   const unplaced = output.requested - output.placed;
@@ -293,7 +831,10 @@ function zoomSheet(card) {
 
 function wire() {
   $("btn-open").addEventListener("click", openFile);
-  $("btn-run").addEventListener("click", run);
+  $("btn-run").addEventListener("click", async () => {
+    await run();
+    if (state.hasResult) selectTab("result");
+  });
   $("btn-sample").addEventListener("click", async () => {
     const sample = await call("sample_input");
     if (sample && await setInput(sample)) run();
@@ -307,7 +848,7 @@ function wire() {
     if (await setInput({ name: "貼り付け入力", text })) $("paste-box").open = false;
   });
 
-  for (const id of ["set-kerf", "set-margin", "set-rotation", "set-default-on", "set-default-w", "set-default-h"]) {
+  for (const id of ["set-algorithm", "set-kerf", "set-margin", "set-rotation", "set-default-on", "set-default-w", "set-default-h"]) {
     $(id).addEventListener("input", onSettingsChanged);
   }
 
@@ -317,6 +858,63 @@ function wire() {
   });
   $("btn-master-reset").addEventListener("click", () => setMasterFolder(null));
 
+  // Materials table
+  const matRows = $("mat-rows");
+  matRows.addEventListener("change", onMaterialChange);
+  matRows.addEventListener("keydown", onMaterialKeydown);
+  matRows.addEventListener("paste", onMaterialPaste);
+  matRows.addEventListener("click", (event) => {
+    const button = event.target.closest(".app-delete");
+    if (!button) return;
+    const id = Number(button.closest("tr").dataset.id);
+    pushHistory();
+    state.materials.rows = state.materials.rows.filter((r) => r._id !== id);
+    renderMaterials();
+    saveMaterialsSoon();
+  });
+  $("mat-table").querySelector("thead").addEventListener("click", (event) => {
+    const th = event.target.closest("th[data-sort]");
+    if (!th) return;
+    state.materials.sort = nextSort(state.materials.sort, th.dataset.sort);
+    renderMaterials();
+  });
+  $("mat-filter").addEventListener("input", () => {
+    // Picking a material by hand shows all its thicknesses.
+    state.materials.thickness = null;
+    renderMaterials();
+  });
+  for (const id of ["mat-search", "mat-needed"]) {
+    $(id).addEventListener("input", renderMaterials);
+  }
+  $("mat-add").addEventListener("click", () => {
+    pushHistory();
+    const row = newMaterialRow();
+    state.materials.rows.push(row);
+    // Show the new row whatever the search box says.
+    $("mat-search").value = "";
+    state.materials.sort = null;
+    renderMaterials();
+    const tr = $("mat-rows").querySelector(`tr[data-id='${row._id}']`);
+    if (tr) {
+      tr.scrollIntoView({ block: "center" });
+      focusCell(tr, "code");
+    }
+    saveMaterialsSoon();
+  });
+  $("mat-undo").addEventListener("click", undoMaterials);
+  $("mat-enable-all").addEventListener("click", () => setEnabledForVisible(true));
+  $("mat-disable-all").addEventListener("click", () => setEnabledForVisible(false));
+  $("mat-import").addEventListener("click", importMaterials);
+  $("mat-export").addEventListener("click", exportMaterials);
+  $("mat-reset").addEventListener("click", resetMaterials);
+
+  $("panel-table").querySelector("thead").addEventListener("click", (event) => {
+    const th = event.target.closest("th[data-sort]");
+    if (!th) return;
+    state.panelSort = nextSort(state.panelSort, th.dataset.sort);
+    renderPanels();
+  });
+
   for (const tab of document.querySelectorAll(".app-tab")) {
     tab.addEventListener("click", () => selectTab(tab.dataset.tab));
   }
@@ -325,6 +923,12 @@ function wire() {
   }
   $("btn-print").addEventListener("click", () => window.print());
 
+  $("compare").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-algorithm]");
+    if (!button) return;
+    $("set-algorithm").value = button.dataset.algorithm;
+    onSettingsChanged();
+  });
   $("result").addEventListener("click", (event) => {
     if (event.target.closest("details")) return;
     const card = event.target.closest(".sheetcard");
@@ -366,9 +970,13 @@ async function start() {
   const style = document.createElement("style");
   style.textContent = (await call("report_style")) || "";
   document.head.append(style);
+  const choices = (await call("algorithms")) || [];
+  $("set-algorithm").replaceChildren(...choices.map((c) => el("option", { value: c.key }, c.label)));
+  if (!choices.some((c) => c.key === state.settings.algorithm)) state.settings.algorithm = "auto";
   showSettings();
   wire();
   await refreshMaster();
+  await loadMaterials();
   document.body.classList.remove("app-loading");
 }
 

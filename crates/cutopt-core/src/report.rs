@@ -48,6 +48,93 @@ pub fn panel_stocks(solution: &Solution) -> Vec<Vec<(String, String, u32)>> {
         .collect()
 }
 
+/// One line of the list of sheets to pull from stock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StockUsage {
+    pub material: String,
+    pub thickness: f64,
+    pub label: String,
+    pub code: String,
+    pub sheets: usize,
+    pub pieces: usize,
+    pub used_area: f64,
+    pub sheet_area: f64,
+    pub cost: f64,
+}
+
+impl StockUsage {
+    pub fn efficiency(&self) -> f64 {
+        if self.sheet_area > 0.0 {
+            self.used_area / self.sheet_area
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Sheets used per stock size, grouped by material block, smallest size first.
+pub fn stock_usage(solution: &Solution) -> Vec<StockUsage> {
+    let mut out: Vec<StockUsage> = Vec::new();
+    for block in &solution.materials {
+        let start = out.len();
+        for sheet in &block.sheets {
+            let found = out[start..]
+                .iter()
+                .position(|u| u.code == sheet.stock.code && u.label == sheet.stock.label());
+            let index = match found {
+                Some(i) => start + i,
+                None => {
+                    out.push(StockUsage {
+                        material: block.material.clone(),
+                        thickness: block.thickness,
+                        label: sheet.stock.label(),
+                        code: sheet.stock.code.clone(),
+                        sheets: 0,
+                        pieces: 0,
+                        used_area: 0.0,
+                        sheet_area: 0.0,
+                        cost: 0.0,
+                    });
+                    out.len() - 1
+                }
+            };
+            let usage = &mut out[index];
+            usage.sheets += 1;
+            usage.pieces += sheet.placements.len();
+            usage.used_area += sheet.used_area;
+            usage.sheet_area += sheet.stock.area();
+            usage.cost += sheet.stock.cost;
+        }
+        out[start..].sort_by(|a, b| {
+            (a.sheet_area / a.sheets as f64)
+                .total_cmp(&(b.sheet_area / b.sheets as f64))
+                .then(a.code.cmp(&b.code))
+        });
+    }
+    out
+}
+
+/// The list of sheets to pull from stock as tab-separated text.
+pub fn stock_tsv(solution: &Solution) -> String {
+    let mut out =
+        String::from("材質\t板厚\t鋼板サイズ\t資材コード\t枚数\t配置数\t歩留まり\t材料費\n");
+    for u in stock_usage(solution) {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            u.material,
+            fmt_mm(u.thickness),
+            u.label,
+            u.code,
+            u.sheets,
+            u.pieces,
+            pct(u.efficiency()),
+            u.cost.round() as i64
+        );
+    }
+    out
+}
+
 fn unplaced_total(solution: &Solution) -> u32 {
     solution
         .materials
@@ -236,7 +323,7 @@ pub const PALETTE_STYLE: &str = r#"
 /// Styles for the markup produced by [`report_body`]. Every rule is scoped to
 /// `.report`, so the body can be embedded in another page.
 pub const REPORT_STYLE: &str = r#"
-.report { color:var(--ink); font:14px/1.6 "Hiragino Sans","Noto Sans JP","Yu Gothic UI","Meiryo",system-ui,sans-serif; }
+.report { color:var(--ink); font:14px/1.6 "BIZ UDPGothic","Meiryo","Yu Gothic UI","Hiragino Sans","Noto Sans JP",sans-serif; }
 .report * { box-sizing:border-box; }
 .report h1 { font-size:22px; margin:0 0 4px; }
 .report h2 { font-size:17px; margin:32px 0 10px; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:baseline; }
@@ -267,6 +354,7 @@ pub const REPORT_STYLE: &str = r#"
 .report td.n, .report th.n { text-align:right; }
 .report tr:last-child td { border-bottom:0; }
 .report .bad { color:#d1242f; font-weight:600; }
+.report tr.total td { font-weight:700; border-top:2px solid var(--line); }
 @media print { .report .sheetcard, .report .card { break-inside:avoid; } .report h2 { break-after:avoid; } .report details { display:none; } }
 "#;
 
@@ -292,11 +380,12 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
     h.push_str(r#"<div class="report">"#);
     let _ = write!(
         h,
-        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {}</div>"#,
+        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {} ・ アルゴリズム {}</div>"#,
         esc(title),
         fmt_mm(s.kerf),
         fmt_mm(s.edge_margin),
-        if s.allow_rotation { "可" } else { "不可" }
+        if s.allow_rotation { "可" } else { "不可" },
+        esc(s.algorithm.label())
     );
 
     let unplaced = unplaced_total(solution);
@@ -318,6 +407,33 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
             let _ = write!(h, "<li>{}</li>", esc(w));
         }
         h.push_str("</ul></div>");
+    }
+
+    let usage = stock_usage(solution);
+    if !usage.is_empty() {
+        h.push_str(r#"<h2>使用鋼板一覧</h2><div class="tablewrap"><table><thead><tr><th>材質</th><th class="n">板厚</th><th>鋼板サイズ</th><th>資材コード</th><th class="n">枚数</th><th class="n">配置数</th><th class="n">歩留まり</th><th class="n">材料費</th></tr></thead><tbody>"#);
+        for u in &usage {
+            let _ = write!(
+                h,
+                r#"<tr><td>{}</td><td class="n">{}</td><td>{}</td><td>{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td></tr>"#,
+                esc(&u.material),
+                fmt_mm(u.thickness),
+                esc(&u.label),
+                esc(&u.code),
+                u.sheets,
+                u.pieces,
+                pct(u.efficiency()),
+                yen(u.cost)
+            );
+        }
+        let _ = write!(
+            h,
+            r#"<tr class="total"><td colspan="4">合計</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td><td class="n">{}</td></tr></tbody></table></div>"#,
+            solution.total_sheets,
+            solution.pieces_placed,
+            pct(solution.efficiency),
+            yen(solution.total_cost)
+        );
     }
 
     for block in &solution.materials {

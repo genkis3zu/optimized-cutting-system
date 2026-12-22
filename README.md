@@ -21,10 +21,13 @@ cargo build -p cutopt-desktop --release
 `target/release/cutopt-desktop` (Windowsでは `cutopt-desktop.exe`) がそのまま起動できます。Windowsでは WebView2 ランタイム (Windows 11 は標準搭載)、Linuxでは `libwebkit2gtk-4.1` が必要です。GitHub Actions の `build` ワークフローが Windows 用の exe を成果物 `cutopt-windows` として出力します。
 
 - 入力: ファイルを開く / ウィンドウへドロップ / テキスト貼り付け (Excelからのコピーも可)。UTF-8、UTF-16、Shift_JIS を自動判別します
-- 切断代・端部余白・回転可否・在庫にない材質の扱いを左側で変更でき、結果表示中は変更のたびに再計算します
-- 結果: 歩留まりと鋼板ごとの配置図。図をクリックすると拡大して切断手順を表示します
-- 出力: HTMLレポート、パネル別TSV、JSON、印刷
-- マスタ (PIコード・材料在庫・材質マッピング) は実行ファイルに内蔵しています。フォルダを指定すると、その中の `pi_codes.json` / `material_inventory.json` / `material_mapping.json` を優先して使います
+- 材料: 登録してある鋼板サイズを表で一覧・編集します。セルの直接編集、列での並べ替え、材質や資材コードでの絞り込み、Excelでコピーした範囲の貼り付け、CSVの取込と保存、「元に戻す」ができます。「使用」を外した鋼板は登録したまま板取りに使いません。入力を読み込むと、その注文で必要な材質ごとに使える鋼板サイズの数を表示します
+- 配置アルゴリズムを選べます (自動 / FFD / BFD / BLF)。結果には全アルゴリズムの比較表が出て、そこから切り替えられます。自動は全パターンの探索に加えて他の3方式も試し、最も良いものを採用します
+- 切断代・端部余白・回転可否・登録のない材質の扱いを左側で変更でき、結果表示中は変更のたびに再計算します
+- 結果: 歩留まり、使用鋼板一覧 (鋼板サイズごとの枚数)、鋼板ごとの配置図。図をクリックすると拡大して切断手順を表示します
+- 出力: HTMLレポート、使用鋼板一覧TSV、パネル別TSV、JSON、印刷
+- マスタ (PIコード・材料在庫・材質マッピング) は実行ファイルに内蔵しています。材料表の編集内容はこのPCに保存されます。フォルダを指定すると、その中の `pi_codes.json` / `material_inventory.json` / `material_mapping.json` を優先して使い、材料表の編集もそのフォルダに保存します
+- 日本語フォントは BIZ UDPゴシックを同梱しています (SIL Open Font License、`crates/cutopt-desktop/ui/fonts/OFL.txt`)
 
 ### CLI
 
@@ -40,7 +43,7 @@ cargo build --release
   --html out/report.html --json out/result.json --tsv out/result.tsv
 ```
 
-- 主なオプション: `--kerf 3` (切断代mm)、`--margin 0` (端部余白mm)、`--no-rotation`、`--default-sheet none`
+- 主なオプション: `--algorithm auto|ffd|bfd|blf`、`--kerf 3` (切断代mm)、`--margin 0` (端部余白mm)、`--no-rotation`、`--default-sheet none`、`--stock-tsv FILE` (使用鋼板一覧)
 - 未配置が残ると終了コード 2 を返します
 
 ### 計算の流れ

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use crate::catalog::{Inventory, MaterialMap, PiTable};
 use crate::guillotine::{FitRule, Orientation, Piece, Placed, SheetPacker, SplitRule, Strategy};
 use crate::model::{
-    fmt_mm, Cut, MaterialResult, Panel, Placement, Settings, SheetLayout, Solution, StockSheet,
-    Unplaced, EPS,
+    fmt_mm, Algorithm, Cut, MaterialResult, Panel, Placement, Settings, SheetLayout, Solution,
+    StockSheet, Unplaced, EPS,
 };
 
 /// Master data used by [`optimize`].
@@ -30,7 +30,8 @@ const SORTS: [SortRule; 4] = [
     SortRule::Width,
     SortRule::LongSide,
 ];
-const FITS: [FitRule; 3] = [
+const FITS: [FitRule; 4] = [
+    FitRule::First,
     FitRule::BestArea,
     FitRule::BestShortSide,
     FitRule::BottomLeft,
@@ -44,7 +45,60 @@ const SPLITS: [SplitRule; 4] = [
 const ORIENTATIONS: [Orientation; 3] =
     [Orientation::Any, Orientation::Upright, Orientation::Turned];
 
-#[derive(Debug, Clone, Copy)]
+/// One way to fill a sheet: the order pieces are tried in and how they are placed.
+type Plan = (SortRule, Strategy);
+
+/// The single plan behind each fixed algorithm.
+fn fixed_plan(algorithm: Algorithm) -> Option<Plan> {
+    let plan = |sort, fit, split| {
+        let strategy = Strategy {
+            fit,
+            split,
+            orientation: Orientation::Any,
+        };
+        (sort, strategy)
+    };
+    match algorithm {
+        Algorithm::Auto => None,
+        Algorithm::Ffd => Some(plan(
+            SortRule::Area,
+            FitRule::First,
+            SplitRule::ShorterLeftover,
+        )),
+        Algorithm::Bfd => Some(plan(
+            SortRule::Area,
+            FitRule::BestArea,
+            SplitRule::ShorterLeftover,
+        )),
+        Algorithm::Blf => Some(plan(
+            SortRule::Height,
+            FitRule::BottomLeft,
+            SplitRule::Horizontal,
+        )),
+    }
+}
+
+/// Every combination of ordering and placement rule.
+fn all_plans() -> Vec<Plan> {
+    let mut plans = Vec::new();
+    for sort in SORTS {
+        for fit in FITS {
+            for split in SPLITS {
+                for orientation in ORIENTATIONS {
+                    let strategy = Strategy {
+                        fit,
+                        split,
+                        orientation,
+                    };
+                    plans.push((sort, strategy));
+                }
+            }
+        }
+    }
+    plans
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SortRule {
     Area,
     Height,
@@ -109,14 +163,7 @@ pub fn optimize(panels: &[Panel], catalog: &Catalog, settings: &Settings) -> Sol
     // Material blocks, in a stable order.
     let mut blocks: BTreeMap<(String, u64), Vec<usize>> = BTreeMap::new();
     for (i, panel) in panels.iter().enumerate() {
-        let mut material = catalog.materials.canonical(&panel.material);
-        if material.is_empty() {
-            material = NO_MATERIAL.to_string();
-        }
-        blocks
-            .entry((material, panel.thickness.to_bits()))
-            .or_default()
-            .push(i);
+        blocks.entry(block_key(panel, catalog)).or_default().push(i);
     }
 
     let mut materials = Vec::new();
@@ -152,6 +199,87 @@ pub fn optimize(panels: &[Panel], catalog: &Catalog, settings: &Settings) -> Sol
     }
 }
 
+/// One material block of an order: what the material table has to supply.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BlockNeed {
+    pub material: String,
+    pub thickness: f64,
+    pub pieces: u32,
+    /// Stock sizes registered and ticked for this block.
+    pub stock_sizes: usize,
+}
+
+/// The material blocks the panels fall into, in the order results list them.
+pub fn material_blocks(panels: &[Panel], catalog: &Catalog) -> Vec<BlockNeed> {
+    let mut blocks: BTreeMap<(String, u64), u32> = BTreeMap::new();
+    for panel in panels {
+        *blocks.entry(block_key(panel, catalog)).or_default() += panel.quantity;
+    }
+    blocks
+        .into_iter()
+        .map(|((material, bits), pieces)| {
+            let thickness = f64::from_bits(bits);
+            let stock_sizes = catalog
+                .inventory
+                .stocks_for(&catalog.materials, &material, thickness)
+                .len();
+            BlockNeed {
+                material,
+                thickness,
+                pieces,
+                stock_sizes,
+            }
+        })
+        .collect()
+}
+
+fn block_key(panel: &Panel, catalog: &Catalog) -> (String, u64) {
+    let mut material = catalog.materials.canonical(&panel.material);
+    if material.is_empty() {
+        material = NO_MATERIAL.to_string();
+    }
+    (material, panel.thickness.to_bits())
+}
+
+/// Totals of one algorithm, for showing the choices side by side.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AlgorithmSummary {
+    pub algorithm: Algorithm,
+    pub label: String,
+    pub sheets: usize,
+    pub pieces_placed: u32,
+    pub pieces_requested: u32,
+    pub efficiency: f64,
+    pub cost: f64,
+}
+
+/// Run every algorithm on the same input and settings.
+pub fn compare_algorithms(
+    panels: &[Panel],
+    catalog: &Catalog,
+    settings: &Settings,
+) -> Vec<AlgorithmSummary> {
+    Algorithm::ALL
+        .into_iter()
+        .map(|algorithm| {
+            let settings = Settings {
+                algorithm,
+                ..settings.clone()
+            };
+            let solution = optimize(panels, catalog, &settings);
+            AlgorithmSummary {
+                algorithm,
+                label: algorithm.label().to_string(),
+                sheets: solution.total_sheets,
+                pieces_placed: solution.pieces_placed,
+                pieces_requested: solution.pieces_requested,
+                efficiency: solution.efficiency,
+                cost: solution.total_cost,
+            }
+        })
+        .collect()
+}
+
 fn optimize_block(
     panels: &[Panel],
     indices: &[usize],
@@ -161,7 +289,9 @@ fn optimize_block(
     settings: &Settings,
     warnings: &mut Vec<String>,
 ) -> MaterialResult {
-    let mut stocks = catalog.inventory.stocks_for(material, thickness);
+    let mut stocks = catalog
+        .inventory
+        .stocks_for(&catalog.materials, material, thickness);
     if stocks.is_empty() {
         if let Some((width, height)) = settings.default_sheet {
             warnings.push(format!(
@@ -178,6 +308,7 @@ fn optimize_block(
                 height,
                 cost: 0.0,
                 availability: u32::MAX,
+                enabled: true,
             });
         }
     }
@@ -220,15 +351,82 @@ fn optimize_block(
         }
     }
 
+    // The automatic mode searches every plan and also runs each fixed
+    // algorithm, so its result is never worse than choosing one by hand.
+    let mut candidates: Vec<(Vec<SheetLayout>, Vec<Open>)> = Vec::new();
+    match fixed_plan(settings.algorithm) {
+        Some(plan) => candidates.push(cut_block(panels, &open, &stocks, settings, &[plan])),
+        None => {
+            candidates.push(cut_block(panels, &open, &stocks, settings, &all_plans()));
+            for algorithm in Algorithm::ALL {
+                if let Some(plan) = fixed_plan(algorithm) {
+                    candidates.push(cut_block(panels, &open, &stocks, settings, &[plan]));
+                }
+            }
+        }
+    }
+    // Most pieces placed, then least sheet area, then lowest cost.
+    let score = |c: &(Vec<SheetLayout>, Vec<Open>)| {
+        let left: u32 = c.1.iter().map(|o| o.count).sum();
+        let area: f64 = c.0.iter().map(|s| s.stock.area()).sum();
+        let cost: f64 = c.0.iter().map(|s| s.stock.cost).sum();
+        (left, area, cost)
+    };
+    let mut best = 0;
+    for i in 1..candidates.len() {
+        let (a, b) = (score(&candidates[i]), score(&candidates[best]));
+        let better = a.0 < b.0
+            || (a.0 == b.0 && (a.1 < b.1 - EPS || ((a.1 - b.1).abs() <= EPS && a.2 < b.2 - EPS)));
+        if better {
+            best = i;
+        }
+    }
+    let (sheets, left) = candidates.swap_remove(best);
+    for entry in &left {
+        unplaced.push(Unplaced {
+            panel: entry.piece.panel,
+            panel_id: panels[entry.piece.panel].id.clone(),
+            quantity: entry.count,
+            reason: "入る鋼板の在庫が足りません".to_string(),
+        });
+    }
+
+    let pieces_placed = sheets.iter().map(|s| s.placements.len() as u32).sum();
+    let used_area: f64 = sheets.iter().map(|s| s.used_area).sum();
+    let sheet_area: f64 = sheets.iter().map(|s| s.stock.area()).sum();
+    MaterialResult {
+        material: material.to_string(),
+        thickness,
+        cost: sheets.iter().map(|s| s.stock.cost).sum(),
+        sheets,
+        unplaced,
+        pieces_placed,
+        used_area,
+        sheet_area,
+        efficiency: ratio(used_area, sheet_area),
+    }
+}
+
+/// Cut the open pieces of one block sheet by sheet: every stock size is
+/// packed with what is still open and the sheet with the best yield is kept.
+/// Returns the sheets and whatever could not be cut because stock ran out.
+fn cut_block(
+    panels: &[Panel],
+    open: &[Open],
+    stocks: &[StockSheet],
+    settings: &Settings,
+    plans: &[Plan],
+) -> (Vec<SheetLayout>, Vec<Open>) {
+    let mut open = open.to_vec();
+    let mut stocks = stocks.to_vec();
     let mut sheets: Vec<SheetLayout> = Vec::new();
     while !open.is_empty() {
-        // Pack every stock size and keep the sheet with the best yield.
         let mut best: Option<(usize, PackedSheet, f64)> = None;
         for (si, stock) in stocks.iter().enumerate() {
             if stock.availability == 0 {
                 continue;
             }
-            let Some(packed) = pack_sheet(&open, stock, settings) else {
+            let Some(packed) = pack_sheet(&open, stock, settings, plans) else {
                 continue;
             };
             let yield_ = packed.used_area / stock.area();
@@ -244,16 +442,8 @@ fn optimize_block(
             }
         }
 
+        // Stock ran out for what is left.
         let Some((si, packed, yield_)) = best else {
-            // Stock ran out for what is left.
-            for left in &open {
-                unplaced.push(Unplaced {
-                    panel: left.piece.panel,
-                    panel_id: panels[left.piece.panel].id.clone(),
-                    quantity: left.count,
-                    reason: "入る鋼板の在庫が足りません".to_string(),
-                });
-            }
             break;
         };
 
@@ -286,80 +476,67 @@ fn optimize_block(
         }
         open.retain(|entry| entry.count > 0);
     }
-
-    let pieces_placed = sheets.iter().map(|s| s.placements.len() as u32).sum();
-    let used_area: f64 = sheets.iter().map(|s| s.used_area).sum();
-    let sheet_area: f64 = sheets.iter().map(|s| s.stock.area()).sum();
-    MaterialResult {
-        material: material.to_string(),
-        thickness,
-        cost: sheets.iter().map(|s| s.stock.cost).sum(),
-        sheets,
-        unplaced,
-        pieces_placed,
-        used_area,
-        sheet_area,
-        efficiency: ratio(used_area, sheet_area),
-    }
+    (sheets, open)
 }
 
-/// Best single-sheet packing of the open pieces over all sort, fit, split and
-/// orientation rules. `None` when no piece fits the sheet.
-fn pack_sheet(open: &[Open], stock: &StockSheet, settings: &Settings) -> Option<PackedSheet> {
+/// Best single-sheet packing of the open pieces over the given plans. `None`
+/// when no piece fits the sheet.
+fn pack_sheet(
+    open: &[Open],
+    stock: &StockSheet,
+    settings: &Settings,
+    plans: &[Plan],
+) -> Option<PackedSheet> {
     let mut best: Option<PackedSheet> = None;
-    for sort in SORTS {
-        let mut order: Vec<usize> = (0..open.len()).collect();
-        order.sort_by(|&a, &b| {
-            let (ka, kb) = (sort.key(&open[a].piece), sort.key(&open[b].piece));
-            kb.0.total_cmp(&ka.0)
-                .then(kb.1.total_cmp(&ka.1))
-                .then(a.cmp(&b))
-        });
-        for fit in FITS {
-            for split in SPLITS {
-                for orientation in ORIENTATIONS {
-                    let strategy = Strategy {
-                        fit,
-                        split,
-                        orientation,
-                    };
-                    let mut packer = SheetPacker::new(
-                        stock.width,
-                        stock.height,
-                        settings.kerf,
-                        settings.edge_margin,
-                        strategy,
-                    );
-                    let mut taken = vec![0u32; open.len()];
-                    // Free space only shrinks, so once a panel type fails
-                    // its remaining pieces cannot fit this sheet either.
-                    for &index in &order {
-                        let entry = &open[index];
-                        while taken[index] < entry.count && packer.place(&entry.piece) {
-                            taken[index] += 1;
-                        }
-                    }
-                    if packer.placed.is_empty() {
-                        continue;
-                    }
-                    let better = match &best {
-                        None => true,
-                        Some(b) => {
-                            packer.used_area > b.used_area + EPS
-                                || ((packer.used_area - b.used_area).abs() <= EPS
-                                    && packer.cuts.len() < b.cuts.len())
-                        }
-                    };
-                    if better {
-                        best = Some(PackedSheet {
-                            placed: packer.placed,
-                            taken,
-                            cuts: packer.cuts,
-                            used_area: packer.used_area,
-                        });
-                    }
-                }
+    let mut sorted: Option<(SortRule, Vec<usize>)> = None;
+    for &(sort, strategy) in plans {
+        // Plans come grouped by sort rule, so the order is reused.
+        if sorted.as_ref().map(|(rule, _)| *rule) != Some(sort) {
+            let mut order: Vec<usize> = (0..open.len()).collect();
+            order.sort_by(|&a, &b| {
+                let (ka, kb) = (sort.key(&open[a].piece), sort.key(&open[b].piece));
+                kb.0.total_cmp(&ka.0)
+                    .then(kb.1.total_cmp(&ka.1))
+                    .then(a.cmp(&b))
+            });
+            sorted = Some((sort, order));
+        }
+        let order = &sorted.as_ref().expect("set above").1;
+
+        let mut packer = SheetPacker::new(
+            stock.width,
+            stock.height,
+            settings.kerf,
+            settings.edge_margin,
+            strategy,
+        );
+        let mut taken = vec![0u32; open.len()];
+        // Free space only shrinks, so once a panel type fails its remaining
+        // pieces cannot fit this sheet either.
+        for &index in order {
+            let entry = &open[index];
+            while taken[index] < entry.count && packer.place(&entry.piece) {
+                taken[index] += 1;
             }
+        }
+        if packer.placed.is_empty() {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some(b) => {
+                packer.used_area > b.used_area + EPS
+                    || ((packer.used_area - b.used_area).abs() <= EPS
+                        && packer.cuts.len() < b.cuts.len())
+            }
+        };
+        if better {
+            best = Some(PackedSheet {
+                placed: packer.placed,
+                taken,
+                cuts: packer.cuts,
+                used_area: packer.used_area,
+            });
         }
     }
     best
@@ -413,6 +590,7 @@ mod tests {
             height: h,
             cost: 1000.0,
             availability,
+            enabled: true,
         }
     }
 
@@ -613,6 +791,79 @@ mod tests {
             assert!(!sheet.cuts.is_empty());
             assert!(sheet.cuts.iter().enumerate().all(|(i, c)| c.seq == i + 1));
         }
+    }
+
+    #[test]
+    fn every_algorithm_gives_valid_layouts_and_auto_is_never_worse() {
+        let panels = [
+            panel("A", 968.0, 712.0, 12, "SGCC", 6.0),
+            panel("B", 750.0, 800.0, 6, "SGCC", 6.0),
+            panel("C", 1200.0, 400.0, 4, "SGCC", 6.0),
+            panel("D", 300.0, 500.0, 20, "SGCC", 6.0),
+            panel("E", 120.0, 90.0, 40, "SGCC", 6.0),
+            panel("F", 600.0, 900.0, 7, "SPCC", 4.5),
+        ];
+        let mut area = Vec::new();
+        for algorithm in Algorithm::ALL {
+            let settings = Settings {
+                algorithm,
+                ..Settings::default()
+            };
+            let solution = optimize(&panels, &Catalog::default(), &settings);
+            assert_valid(&solution);
+            assert_eq!(solution.pieces_placed, 89, "{algorithm:?}");
+            assert_eq!(solution.settings.algorithm, algorithm);
+            area.push(solution.sheet_area);
+        }
+        assert!(
+            area[1..].iter().all(|fixed| area[0] <= *fixed + EPS),
+            "{area:?}"
+        );
+
+        let summary = compare_algorithms(&panels, &Catalog::default(), &Settings::default());
+        assert_eq!(summary.len(), 4);
+        assert_eq!(summary[0].algorithm, Algorithm::Auto);
+        assert!(summary
+            .iter()
+            .all(|s| s.pieces_placed == 89 && s.pieces_requested == 89));
+        assert!(summary[1..].iter().all(|s| summary[0].sheets <= s.sheets));
+    }
+
+    #[test]
+    fn disabled_stock_is_not_used() {
+        let panels = [panel("P", 968.0, 612.0, 4, "KW90", 0.5)];
+        let mut small = stock("SMALL", "KW90", 0.5, 968.0, 612.0, 999);
+        let long = stock("LONG", "KW90", 0.5, 968.0, 2456.0, 999);
+        let run = |stocks: Vec<StockSheet>| {
+            let catalog = Catalog {
+                inventory: Inventory::from_sheets(stocks),
+                ..Catalog::default()
+            };
+            let settings = Settings {
+                default_sheet: None,
+                ..Settings::default()
+            };
+            optimize(&panels, &catalog, &settings)
+        };
+        let solution = run(vec![small.clone(), long.clone()]);
+        assert!(solution.materials[0]
+            .sheets
+            .iter()
+            .all(|s| s.stock.code == "SMALL"));
+        small.enabled = false;
+        let solution = run(vec![small.clone(), long.clone()]);
+        assert_valid(&solution);
+        assert_eq!(solution.pieces_placed, 4);
+        assert!(solution.materials[0]
+            .sheets
+            .iter()
+            .all(|s| s.stock.code == "LONG"));
+        // With every size unticked the block has no stock at all.
+        let mut long_off = long.clone();
+        long_off.enabled = false;
+        let solution = run(vec![small, long_off]);
+        assert_eq!(solution.pieces_placed, 0);
+        assert_eq!(solution.materials[0].unplaced[0].quantity, 4);
     }
 
     #[test]

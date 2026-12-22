@@ -21,10 +21,12 @@ pub mod text;
 
 pub use catalog::{Inventory, MaterialMap, PiCode, PiTable};
 pub use model::{
-    Cut, CutDirection, MaterialResult, Panel, Placement, Settings, SheetLayout, Solution,
-    StockSheet, Unplaced,
+    Algorithm, Cut, CutDirection, MaterialResult, Panel, Placement, Settings, SheetLayout,
+    Solution, StockSheet, Unplaced,
 };
-pub use optimize::{optimize, Catalog};
+pub use optimize::{
+    compare_algorithms, material_blocks, optimize, AlgorithmSummary, BlockNeed, Catalog,
+};
 pub use parse::{parse_panels, ParseOutput};
 
 /// Parse a panel list and optimize it. Messages about skipped input rows are

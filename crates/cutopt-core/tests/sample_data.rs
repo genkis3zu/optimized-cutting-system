@@ -119,6 +119,21 @@ fn reports_cover_every_panel() {
         .sum();
     assert_eq!(html.matches("<svg").count(), patterns);
 
+    // The list of sheets to pull adds up to the totals.
+    let usage = report::stock_usage(&solution);
+    assert_eq!(
+        usage.iter().map(|u| u.sheets).sum::<usize>(),
+        solution.total_sheets
+    );
+    assert_eq!(
+        usage.iter().map(|u| u.pieces as u32).sum::<u32>(),
+        solution.pieces_placed
+    );
+    assert!(html.contains("使用鋼板一覧"));
+    let stock_tsv = report::stock_tsv(&solution);
+    assert_eq!(stock_tsv.lines().count(), usage.len() + 1);
+    assert!(stock_tsv.contains("KW90\t0.5\tKW90 0.5X968X2456\t064714\t"));
+
     let summary = report::text_summary(&solution);
     assert!(summary.contains("配置 473/473"));
 

@@ -125,6 +125,139 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     check('bad input shows an error, keeps the old input', (await js('return !document.getElementById("toast").hidden && document.getElementById("toast").classList.contains("app-error")')) && (await text('#input-name')) === '現場データ.tsv', await text('#toast'));
     await shot('07_error');
 
+    // ---- Materials table ----
+    const input = (script, ...args) => js(script, ...args);
+    const rowCount = () => js('return document.querySelectorAll("#mat-rows tr[data-id]").length');
+    const setCell = (rowIndex, key, value) => js(`
+      const i = document.querySelectorAll("#mat-rows tr[data-id]")[arguments[0]].querySelector("input[data-key='" + arguments[1] + "']");
+      i.focus(); i.value = arguments[2]; i.dispatchEvent(new Event("change", { bubbles: true }));`, rowIndex, key, value);
+    const cellValue = (rowIndex, key) => js(`return document.querySelectorAll("#mat-rows tr[data-id]")[arguments[0]].querySelector("[data-key='" + arguments[1] + "']").value`, rowIndex, key);
+    const setFilter = (id, value) => js('const e = document.getElementById(arguments[0]); e.value = arguments[1]; e.dispatchEvent(new Event("input", { bubbles: true }))', id, value);
+
+    await d.findElement(By.css('[data-tab="materials"]')).click();
+    await sleep(300);
+    check('bundled Japanese font is loaded and used', await js('return document.fonts.check(\'14px "BIZ UDPGothic App"\') && getComputedStyle(document.body).fontFamily.startsWith(\'"BIZ UDPGothic App"\')'));
+    check('material table lists the registered stock', (await rowCount()) === 162 && (await text('#mat-summary')) === '162件中 162件を表示 ・ 使用 162件', await text('#mat-summary'));
+    const chips = await js('return [...document.querySelectorAll("#mat-needs .app-need")].map(c => c.textContent)');
+    check('chips show the material blocks of the input', chips.length === 6 && chips.includes('KW90 t0.5 ・ 224個 ・ 31サイズ') && chips.some(c => c.startsWith('材質未指定') && c.endsWith('鋼板なし')), JSON.stringify(chips));
+    await shot('09_materials');
+
+    await js('[...document.querySelectorAll("#mat-needs .app-need")].find(c => c.textContent.startsWith("KW90")).click()');
+    check('chip filters to one material and thickness', (await rowCount()) === 31 && (await text('#mat-summary')).startsWith('162件中 31件を表示'), await text('#mat-summary'));
+    await setFilter('mat-filter', 'KW90');
+    check('the material list shows every thickness', (await rowCount()) === 38, `${await rowCount()} rows`);
+    await setFilter('mat-filter', '');
+    await d.findElement(By.id('mat-needed')).click();
+    const needed = await rowCount();
+    check('only the stock for this input', needed > 31 && needed < 162, `${needed} rows`);
+    await d.findElement(By.id('mat-needed')).click();
+    await setFilter('mat-search', '064714');
+    check('search by stock code', (await rowCount()) === 1 && (await cellValue(0, 'code')) === '064714');
+    await setFilter('mat-search', '');
+
+    await js('document.querySelector(\'#mat-table th[data-sort="width"]\').click()');
+    const asc = await cellValue(0, 'width');
+    await js('document.querySelector(\'#mat-table th[data-sort="width"]\').click()');
+    const desc = await cellValue(0, 'width');
+    check('sorting by a column', asc === '868' && desc === '1524' && (await js('return document.querySelector(\'#mat-table th[data-sort="width"]\').getAttribute("aria-sort")')) === 'descending', `${asc} / ${desc}`);
+    await js('document.querySelector(\'#mat-table th[data-sort="width"]\').click()');
+    check('third click restores the original order', (await cellValue(0, 'code')) === '021251');
+
+    // Untick one row: saved on this PC and reflected in the sidebar.
+    await js('document.querySelector("#mat-rows tr[data-id] input[type=checkbox]").click()');
+    await d.wait(async () => (await text('#master-stock')) === '162件 (使用 161件)', 8000);
+    check('unticking a row is saved', (await text('#tab-materials-count')) === '161/162件' && (await text('#mat-status')) === 'このPCに保存した材料表を使用中' && (await text('#master-source')).includes('このPCで編集'), `${await text('#mat-status')} | ${await text('#master-source')}`);
+
+    // Cell edits
+    await setCell(1, 'width', '1000.5');
+    check('editing a cell updates the area', (await js('return document.querySelectorAll("#mat-rows tr[data-id]")[1].querySelector("[data-key=area]").textContent')) === (1000.5 * 2456 / 1e6).toFixed(3));
+    await setCell(1, 'height', 'abc');
+    check('a bad value is refused and the old one stays', (await cellValue(1, 'height')) === '2456' && (await js('return document.getElementById("toast").classList.contains("app-error") && !document.getElementById("toast").hidden')), await text('#toast'));
+    await setCell(1, 'availability', '');
+    check('empty stock count means no limit', (await cellValue(1, 'availability')) === '');
+    await setCell(1, 'width', '１，２００');
+    check('full-width digits are accepted', (await cellValue(1, 'width')) === '1200');
+
+    // Add a row, then paste a block copied from a spreadsheet into it.
+    await d.findElement(By.id('mat-add')).click();
+    await sleep(300);
+    check('a row is added and focused', (await rowCount()) === 163 && (await js('const a = document.activeElement; return a.dataset.key === "code" && a.closest("tr") === document.querySelector("#mat-rows tr[data-id]:last-child")')));
+    const pasted2 = await js(`
+      const target = document.querySelector("#mat-rows tr[data-id]:last-child input[data-key=code]");
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "P-1\\tKW-90\\t0.5\\t1219\\t2438\\t12000\\t5\\r\\nP-2\\tKW-90\\t0.5\\t914\\t1829\\t9000\\t\\r\\n");
+      const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+      target.dispatchEvent(ev);
+      return ev.clipboardData ? ev.defaultPrevented : "no clipboardData";`);
+    await sleep(300);
+    const last2 = await js('return [...document.querySelectorAll("#mat-rows tr[data-id]")].slice(-2).map(tr => [...tr.querySelectorAll("input[type=text]")].map(i => i.value).join("|"))');
+    check('a pasted block fills cells and adds rows', pasted2 === true && (await rowCount()) === 164 && last2[0] === 'P-1|KW-90|0.5|1219|2438|12000|5' && last2[1] === 'P-2|KW-90|0.5|914|1829|9000|', `${pasted2} ${JSON.stringify(last2)}`);
+    await d.wait(async () => (await text('#master-stock')) === '164件 (使用 163件)', 8000);
+    await setFilter('mat-filter', 'KW90');
+    check('new KW-90 rows join the KW90 block', (await rowCount()) === 40, `${await rowCount()} rows`);
+    await setFilter('mat-filter', '');
+
+    // Delete and undo
+    await js('document.querySelector("#mat-rows tr[data-id]:last-child .app-delete").click()');
+    check('a row is deleted', (await rowCount()) === 163);
+    await d.findElement(By.id('mat-undo')).click();
+    check('undo brings it back', (await rowCount()) === 164 && (await cellValue(163, 'code')) === 'P-2');
+    await d.wait(async () => (await text('#master-stock')) === '164件 (使用 163件)', 8000);
+
+    // Choosing stock changes the plan: without KW90 stock the block falls back.
+    await d.findElement(By.id('btn-run')).click();
+    await d.wait(until.elementLocated(By.css('#result .report .sheetcard')), 20000);
+    check('result lists the sheets to pull', (await js('return document.querySelector("#result h2").textContent')) === '使用鋼板一覧' && (await js('return [...document.querySelectorAll("#result .tablewrap")][0].querySelectorAll("tbody tr").length')) > 10);
+    const kw90Before = await js('return [...document.querySelectorAll("#result .tablewrap")][0].innerText.includes("KW90 0.5X1219X2438") || [...document.querySelectorAll("#result .tablewrap")][0].innerText.includes("KW-90 0.5X")');
+    await d.findElement(By.css('[data-tab="materials"]')).click();
+    await js('[...document.querySelectorAll("#mat-needs .app-need")].find(c => c.textContent.startsWith("KW90")).click()');
+    check('the chip counts the newly registered sizes', (await rowCount()) === 33, `${await rowCount()} rows`);
+    await d.findElement(By.id('mat-disable-all')).click();
+    await d.wait(async () => (await text('#master-stock')) === '164件 (使用 130件)', 8000);
+    await d.wait(async () => (await js('return document.querySelector("#result .warn") ? document.querySelector("#result .warn").innerText : ""')).includes('KW90 t0.5 の在庫がない'), 10000);
+    const usage = await js('return [...document.querySelectorAll("#result .tablewrap")][0].innerText');
+    check('unticked stock is not cut from', usage.includes('KW90 0.5X1500X3100') && !/KW90 0\.5X(968|1268|1168|1068)X/.test(usage) && (await js('return !document.getElementById("pane-materials").hidden')), `had registered sizes before: ${kw90Before}`);
+    check('chip shows the block has no stock now', (await js('return [...document.querySelectorAll("#mat-needs .app-need")].find(c => c.textContent.startsWith("KW90")).textContent')) === 'KW90 t0.5 ・ 224個 ・ 鋼板なし');
+    await d.findElement(By.id('mat-enable-all')).click();
+    await d.wait(async () => (await text('#master-stock')) === '164件 (使用 163件)', 8000);
+    await setFilter('mat-filter', '');
+
+    // Edits survive a restart.
+    await js('location.reload()');
+    await sleep(1500);
+    await d.wait(async () => !(await js('return document.body.classList.contains("app-loading")')), 15000);
+    await d.findElement(By.css('[data-tab="materials"]')).click();
+    check('edits are kept after a restart', (await text('#master-stock')) === '164件 (使用 163件)' && (await rowCount()) === 164 && (await cellValue(1, 'width')) === '1200' && (await cellValue(162, 'code')) === 'P-1', await text('#master-stock'));
+    await d.findElement(By.id('mat-reset')).click();
+    await d.wait(async () => (await text('#master-stock')) === '162件', 8000);
+    check('back to the built-in table', (await rowCount()) === 162 && (await text('#mat-status')).startsWith('内蔵の材料表を使用中') && (await js('return document.getElementById("mat-reset").disabled')));
+    await d.findElement(By.id('mat-undo')).click();
+    await d.wait(async () => (await text('#master-stock')) === '164件 (使用 163件)', 8000);
+    check('undo restores the edits after a reset', (await rowCount()) === 164);
+    await d.findElement(By.id('mat-reset')).click();
+    await d.wait(async () => (await text('#master-stock')) === '162件', 8000);
+
+    // ---- Algorithm choice ----
+    await d.findElement(By.id('btn-sample')).click();
+    await d.wait(until.elementLocated(By.css('#result .report .sheetcard')), 20000);
+    await sleep(400);
+    const compare = await js('return [...document.querySelectorAll("#compare tbody tr")].map(tr => [tr.dataset.algorithm, tr.children[1].textContent, tr.classList.contains("app-current")])');
+    check('comparison lists four algorithms, auto is current and best', compare.length === 4 && compare[0][0] === 'auto' && compare[0][2] === true && compare[0][1] === '134枚' && compare.slice(1).every(c => parseInt(c[1]) >= 134 && !c[2]), JSON.stringify(compare));
+    await shot('10_compare');
+    await js('document.querySelector(\'#compare button[data-algorithm="bfd"]\').click()');
+    await d.wait(async () => (await text('#result .sub')).includes('アルゴリズム BFD'), 10000);
+    const bfdCount = await text('#tab-result-count');
+    check('choosing an algorithm from the comparison reruns with it', (await js('return document.getElementById("set-algorithm").value')) === 'bfd' && bfdCount.startsWith(compare[2][1]) && (await js('return document.querySelector("#compare tr.app-current").dataset.algorithm')) === 'bfd', bfdCount);
+    await js('const s = document.getElementById("set-algorithm"); s.value = "auto"; s.dispatchEvent(new Event("input", { bubbles: true }))');
+    await d.wait(async () => (await text('#result .sub')).includes('アルゴリズム 自動'), 10000);
+    check('back to automatic', (await text('#tab-result-count')) === '134枚 ・ 74.6%');
+
+    // Panel table sorting
+    await d.findElement(By.css('[data-tab="input"]')).click();
+    await js('document.querySelector(\'#panel-table th[data-sort="width"]\').click()');
+    const widths = await js('return [...document.querySelectorAll("#panel-rows tr")].map(tr => Number(tr.children[3].textContent))');
+    check('panel table sorts by a column', widths.length === 65 && widths.every((w, i) => i === 0 || widths[i - 1] <= w), `${widths[0]} … ${widths[64]}`);
+
     // Master folder: a remembered folder is used on start and for the run.
     const master = path.join(work, 'master');
     fs.mkdirSync(master, { recursive: true });

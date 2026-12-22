@@ -89,6 +89,9 @@ pub struct StockSheet {
     pub cost: f64,
     #[serde(default = "default_availability")]
     pub availability: u32,
+    /// Unticked rows of the material table stay registered but are not cut from.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 fn default_availability() -> u32 {
@@ -112,6 +115,57 @@ impl StockSheet {
     }
 }
 
+/// How pieces are arranged on a sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Algorithm {
+    /// Try every combination of ordering and placement rule and keep the
+    /// best sheet. Slowest, never worse than the fixed rules below.
+    #[default]
+    Auto,
+    /// First Fit Decreasing: largest piece first, into the first gap it fits.
+    Ffd,
+    /// Best Fit Decreasing: largest piece first, into the gap it fills best.
+    Bfd,
+    /// Bottom-Left Fill: tallest piece first, as low and as far left as possible.
+    Blf,
+}
+
+impl Algorithm {
+    pub const ALL: [Algorithm; 4] = [
+        Algorithm::Auto,
+        Algorithm::Ffd,
+        Algorithm::Bfd,
+        Algorithm::Blf,
+    ];
+
+    /// Name used in settings files and on the command line.
+    pub fn key(self) -> &'static str {
+        match self {
+            Algorithm::Auto => "auto",
+            Algorithm::Ffd => "ffd",
+            Algorithm::Bfd => "bfd",
+            Algorithm::Blf => "blf",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<Algorithm> {
+        Algorithm::ALL
+            .into_iter()
+            .find(|a| a.key().eq_ignore_ascii_case(key.trim()))
+    }
+
+    /// Name shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            Algorithm::Auto => "自動 (全パターンから最良)",
+            Algorithm::Ffd => "FFD (大きい順・最初に入る場所)",
+            Algorithm::Bfd => "BFD (大きい順・最も無駄の少ない場所)",
+            Algorithm::Blf => "BLF (左下詰め)",
+        }
+    }
+}
+
 /// Optimizer settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -124,6 +178,8 @@ pub struct Settings {
     /// Sheet used for materials the inventory does not stock. `None` leaves
     /// those panels unplaced.
     pub default_sheet: Option<(f64, f64)>,
+    #[serde(default)]
+    pub algorithm: Algorithm,
 }
 
 impl Default for Settings {
@@ -133,6 +189,7 @@ impl Default for Settings {
             edge_margin: 0.0,
             allow_rotation: true,
             default_sheet: Some(STANDARD_SHEET),
+            algorithm: Algorithm::Auto,
         }
     }
 }

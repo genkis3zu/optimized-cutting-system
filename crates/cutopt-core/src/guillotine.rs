@@ -34,6 +34,8 @@ impl Piece {
 /// Which free rectangle to use for a piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitRule {
+    /// The oldest free rectangle that takes the piece.
+    First,
     /// Smallest leftover area.
     BestArea,
     /// Smallest leftover along the tighter side.
@@ -80,6 +82,8 @@ struct FreeRect {
     y: f64,
     w: f64,
     h: f64,
+    /// Order of creation, for [`FitRule::First`].
+    seq: usize,
 }
 
 /// A piece placed by [`SheetPacker`].
@@ -99,6 +103,7 @@ pub struct SheetPacker {
     kerf: f64,
     strategy: Strategy,
     free: Vec<FreeRect>,
+    next_seq: usize,
     pub placed: Vec<Placed>,
     pub cuts: Vec<Cut>,
     pub used_area: f64,
@@ -115,12 +120,14 @@ impl SheetPacker {
                 y: margin,
                 w,
                 h,
+                seq: 0,
             });
         }
         SheetPacker {
             kerf,
             strategy,
             free,
+            next_seq: 1,
             placed: Vec::new(),
             cuts: Vec::new(),
             used_area: 0.0,
@@ -175,6 +182,7 @@ impl SheetPacker {
                     continue;
                 }
                 let score = match self.strategy.fit {
+                    FitRule::First => (rect.seq as f64, 0.0),
                     FitRule::BestArea => (rect.w * rect.h - w * h, (rect.w - w).min(rect.h - h)),
                     FitRule::BestShortSide => {
                         ((rect.w - w).min(rect.h - h), (rect.w - w).max(rect.h - h))
@@ -242,7 +250,9 @@ impl SheetPacker {
 
     fn push_free(&mut self, x: f64, y: f64, w: f64, h: f64) {
         if w > EPS && h > EPS {
-            self.free.push(FreeRect { x, y, w, h });
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.free.push(FreeRect { x, y, w, h, seq });
         }
     }
 
@@ -448,6 +458,44 @@ mod tests {
     }
 
     #[test]
+    fn first_fit_takes_the_oldest_gap() {
+        // After the first piece the gap above (older) and the gap beside it
+        // both take the small piece; best-area picks the tighter one beside.
+        let big = Piece {
+            panel: 0,
+            w: 1000.0,
+            h: 400.0,
+            can_rotate: false,
+        };
+        let small = Piece {
+            panel: 1,
+            w: 200.0,
+            h: 300.0,
+            can_rotate: false,
+        };
+        let mut first = packer(
+            1500.0,
+            3100.0,
+            0.0,
+            0.0,
+            FitRule::First,
+            SplitRule::Horizontal,
+        );
+        assert!(first.place(&big) && first.place(&small));
+        assert_eq!((first.placed[1].x, first.placed[1].y), (0.0, 400.0));
+        let mut best = packer(
+            1500.0,
+            3100.0,
+            0.0,
+            0.0,
+            FitRule::BestArea,
+            SplitRule::Horizontal,
+        );
+        assert!(best.place(&big) && best.place(&small));
+        assert_eq!((best.placed[1].x, best.placed[1].y), (1000.0, 0.0));
+    }
+
+    #[test]
     fn margin_shrinks_the_usable_area() {
         let mut p = packer(
             1000.0,
@@ -492,6 +540,7 @@ mod tests {
             (60.0, 800.0),
         ];
         for fit in [
+            FitRule::First,
             FitRule::BestArea,
             FitRule::BestShortSide,
             FitRule::BottomLeft,

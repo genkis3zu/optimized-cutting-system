@@ -3,7 +3,10 @@
 
 use std::time::Instant;
 
-use cutopt_core::{parse_panels, plan, report, Catalog, Panel, Settings, Solution};
+use cutopt_core::{
+    material_blocks, optimize, parse_panels, report, Algorithm, AlgorithmSummary, BlockNeed,
+    Catalog, Inventory, Panel, Settings, Solution,
+};
 use serde::Serialize;
 
 /// A panel list the user opened, pasted or dropped.
@@ -27,15 +30,35 @@ pub struct InputPreview {
     pub panels: Vec<Panel>,
     pub pieces: u32,
     pub warnings: Vec<String>,
+    /// Material blocks of the order and how many stock sizes serve each.
+    pub blocks: Vec<BlockNeed>,
 }
 
-pub fn preview(text: &str) -> Result<InputPreview, String> {
+pub fn preview(text: &str, catalog: &Catalog) -> Result<InputPreview, String> {
     let parsed = parse_panels(text)?;
     Ok(InputPreview {
         pieces: parsed.panels.iter().map(|p| p.quantity).sum(),
+        blocks: material_blocks(&parsed.panels, catalog),
         panels: parsed.panels,
         warnings: parsed.warnings,
     })
+}
+
+/// The choices for the algorithm list, with the names shown to the user.
+#[derive(Debug, Clone, Serialize)]
+pub struct AlgorithmChoice {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
+pub fn algorithm_choices() -> Vec<AlgorithmChoice> {
+    Algorithm::ALL
+        .into_iter()
+        .map(|a| AlgorithmChoice {
+            key: a.key(),
+            label: a.label(),
+        })
+        .collect()
 }
 
 /// Reject settings the optimizer cannot work with.
@@ -65,6 +88,21 @@ pub struct RunOutput {
     pub requested: u32,
     pub efficiency: f64,
     pub elapsed_ms: f64,
+    /// The same input under every algorithm, the chosen one included.
+    pub comparison: Vec<AlgorithmSummary>,
+}
+
+fn summarize(solution: &Solution) -> AlgorithmSummary {
+    let algorithm = solution.settings.algorithm;
+    AlgorithmSummary {
+        algorithm,
+        label: algorithm.label().to_string(),
+        sheets: solution.total_sheets,
+        pieces_placed: solution.pieces_placed,
+        pieces_requested: solution.pieces_requested,
+        efficiency: solution.efficiency,
+        cost: solution.total_cost,
+    }
 }
 
 pub fn run(
@@ -75,11 +113,32 @@ pub fn run(
 ) -> Result<(Solution, RunOutput), String> {
     check_settings(settings)?;
     let started = Instant::now();
-    let solution = plan(text, catalog, settings)?;
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if solution.panels.is_empty() {
+    let parsed = parse_panels(text)?;
+    if parsed.panels.is_empty() {
         return Err("読み込めるパネルがありません。入力タブの注意を確認してください".to_string());
     }
+    let mut solution = optimize(&parsed.panels, catalog, settings);
+    // Skipped input rows come first: they are the ones to fix in the source.
+    let mut warnings = parsed.warnings;
+    warnings.append(&mut solution.warnings);
+    solution.warnings = warnings;
+
+    let comparison = Algorithm::ALL
+        .into_iter()
+        .map(|algorithm| {
+            if algorithm == settings.algorithm {
+                summarize(&solution)
+            } else {
+                let other = Settings {
+                    algorithm,
+                    ..settings.clone()
+                };
+                summarize(&optimize(&parsed.panels, catalog, &other))
+            }
+        })
+        .collect();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+
     let output = RunOutput {
         body: report::report_body(&solution, title),
         sheets: solution.total_sheets,
@@ -87,6 +146,7 @@ pub fn run(
         requested: solution.pieces_requested,
         efficiency: solution.efficiency,
         elapsed_ms,
+        comparison,
     };
     Ok((solution, output))
 }
@@ -96,6 +156,7 @@ pub fn run(
 pub enum ExportKind {
     Html,
     Tsv,
+    Stocks,
     Json,
 }
 
@@ -104,6 +165,7 @@ impl ExportKind {
         match kind {
             "html" => Ok(ExportKind::Html),
             "tsv" => Ok(ExportKind::Tsv),
+            "stocks" => Ok(ExportKind::Stocks),
             "json" => Ok(ExportKind::Json),
             other => Err(format!("未対応の保存形式です: {other}")),
         }
@@ -112,7 +174,7 @@ impl ExportKind {
     pub fn extension(self) -> &'static str {
         match self {
             ExportKind::Html => "html",
-            ExportKind::Tsv => "tsv",
+            ExportKind::Tsv | ExportKind::Stocks => "tsv",
             ExportKind::Json => "json",
         }
     }
@@ -121,7 +183,17 @@ impl ExportKind {
         match self {
             ExportKind::Html => "HTMLレポート",
             ExportKind::Tsv => "パネル別TSV",
+            ExportKind::Stocks => "使用鋼板一覧TSV",
             ExportKind::Json => "結果JSON",
+        }
+    }
+
+    /// Added to the file name so the two TSV files do not overwrite each other.
+    fn suffix(self) -> &'static str {
+        match self {
+            ExportKind::Tsv => " パネル別",
+            ExportKind::Stocks => " 使用鋼板",
+            ExportKind::Html | ExportKind::Json => "",
         }
     }
 }
@@ -135,8 +207,15 @@ pub fn export_content(
     match kind {
         ExportKind::Html => Ok(report::html_report(solution, title)),
         ExportKind::Tsv => Ok(report::panel_tsv(solution)),
+        ExportKind::Stocks => Ok(report::stock_tsv(solution)),
         ExportKind::Json => serde_json::to_string_pretty(solution).map_err(|e| e.to_string()),
     }
+}
+
+/// The material table as a CSV file that Excel opens with the right
+/// encoding (UTF-8 with a byte order mark).
+pub fn inventory_csv(inventory: &Inventory) -> String {
+    format!("\u{FEFF}{}", inventory.to_table(','))
 }
 
 /// A file name that is safe on Windows, built from the report title.
@@ -155,7 +234,7 @@ pub fn export_file_name(title: &str, kind: ExportKind) -> String {
     } else {
         stem
     };
-    format!("{stem}.{}", kind.extension())
+    format!("{stem}{}.{}", kind.suffix(), kind.extension())
 }
 
 #[cfg(test)]
@@ -165,12 +244,25 @@ mod tests {
 
     #[test]
     fn sample_runs_end_to_end() {
-        let (catalog, _) = master::load(None);
+        let (catalog, _) = master::load(&master::MasterPaths::default());
         let sample = sample_input();
-        let preview = preview(&sample.text).unwrap();
+        let preview = preview(&sample.text, &catalog).unwrap();
         assert_eq!(preview.panels.len(), 65);
         assert_eq!(preview.pieces, 473);
         assert_eq!(preview.warnings.len(), 1);
+        assert_eq!(preview.blocks.iter().map(|b| b.pieces).sum::<u32>(), 473);
+        let kw90 = preview
+            .blocks
+            .iter()
+            .find(|b| b.material == "KW90")
+            .unwrap();
+        assert_eq!((kw90.pieces, kw90.stock_sizes), (224, 31));
+        let unknown = preview
+            .blocks
+            .iter()
+            .find(|b| b.material == "材質未指定")
+            .unwrap();
+        assert_eq!(unknown.stock_sizes, 0);
 
         let (solution, output) = run(
             &sample.text,
@@ -189,6 +281,21 @@ mod tests {
         assert!(html.starts_with("<!DOCTYPE html>") && html.contains(&output.body));
         let tsv = export_content(&solution, "x", ExportKind::Tsv).unwrap();
         assert!(tsv.starts_with("製番\t"));
+        let stocks = export_content(&solution, "x", ExportKind::Stocks).unwrap();
+        assert!(stocks.starts_with("材質\t板厚\t鋼板サイズ"));
+
+        // The comparison lists every algorithm; the chosen one matches the result.
+        assert_eq!(output.comparison.len(), 4);
+        assert_eq!(output.comparison[0].sheets, output.sheets);
+        assert!(output.comparison.iter().all(|c| c.pieces_requested == 473));
+        let ffd = Settings {
+            algorithm: Algorithm::Ffd,
+            ..Settings::default()
+        };
+        let (_, by_ffd) = run(&sample.text, "t", &ffd, &catalog).unwrap();
+        assert_eq!(by_ffd.sheets, output.comparison[1].sheets);
+        assert_eq!(by_ffd.comparison[0].sheets, output.sheets);
+        assert!(by_ffd.body.contains("アルゴリズム FFD"));
         let json = export_content(&solution, "x", ExportKind::Json).unwrap();
         let back: Solution = serde_json::from_str(&json).unwrap();
         assert_eq!(back.pieces_placed, 473);
@@ -196,7 +303,7 @@ mod tests {
 
     #[test]
     fn bad_input_and_settings_are_errors() {
-        let (catalog, _) = master::load(None);
+        let (catalog, _) = master::load(&master::MasterPaths::default());
         let good = "id,width,height,quantity,material,thickness\nA,500,600,2,SGCC,6\n";
         assert!(run("", "t", &Settings::default(), &catalog).is_err());
         assert!(run(
@@ -238,6 +345,23 @@ mod tests {
         .unwrap();
         assert_eq!(settings.default_sheet, Some((1219.0, 2438.0)));
         assert!(!settings.allow_rotation);
+        assert_eq!(
+            settings.algorithm,
+            Algorithm::Auto,
+            "older saved settings have no algorithm"
+        );
+        let chosen: Settings = serde_json::from_str(
+            r#"{"kerf":3,"edge_margin":0,"allow_rotation":true,"default_sheet":null,"algorithm":"bfd"}"#,
+        )
+        .unwrap();
+        assert_eq!(chosen.algorithm, Algorithm::Bfd);
+        assert_eq!(
+            algorithm_choices()
+                .iter()
+                .map(|c| c.key)
+                .collect::<Vec<_>>(),
+            ["auto", "ffd", "bfd", "blf"]
+        );
         let none: Settings = serde_json::from_str(
             r#"{"kerf":3,"edge_margin":0,"allow_rotation":true,"default_sheet":null}"#,
         )
@@ -251,8 +375,22 @@ mod tests {
             export_file_name("切断計画 input.txt", ExportKind::Html),
             "切断計画 input.txt.html"
         );
-        assert_eq!(export_file_name("a/b:c*?.", ExportKind::Tsv), "a_b_c__.tsv");
+        assert_eq!(
+            export_file_name("a/b:c*?.", ExportKind::Tsv),
+            "a_b_c__ パネル別.tsv"
+        );
+        assert_eq!(
+            export_file_name("計画", ExportKind::Stocks),
+            "計画 使用鋼板.tsv"
+        );
         assert_eq!(export_file_name("  ", ExportKind::Json), "切断計画.json");
         assert!(ExportKind::parse("pdf").is_err());
+
+        let (catalog, _) = master::load(&master::MasterPaths::default());
+        let csv = inventory_csv(&catalog.inventory);
+        assert!(csv.starts_with("\u{FEFF}使用,資材コード,材質"));
+        let (back, warnings) = master::parse_inventory_file(&csv).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(back.sheets(), catalog.inventory.sheets());
     }
 }

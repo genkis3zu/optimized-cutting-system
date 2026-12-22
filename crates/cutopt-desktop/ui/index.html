@@ -21,6 +21,10 @@
       <section>
         <h3>切断条件</h3>
         <label class="app-field">
+          <span>配置アルゴリズム</span>
+          <select id="set-algorithm"></select>
+        </label>
+        <label class="app-field">
           <span>切断代 (mm)</span>
           <input type="number" id="set-kerf" min="0" step="0.5" inputmode="decimal">
         </label>
@@ -35,7 +39,7 @@
       </section>
 
       <section>
-        <h3>在庫にない材質</h3>
+        <h3>登録のない材質</h3>
         <label class="app-check">
           <input type="checkbox" id="set-default-on">
           <span>標準鋼板で計算する</span>
@@ -50,7 +54,7 @@
             <input type="number" id="set-default-h" min="1" step="1" inputmode="decimal">
           </label>
         </div>
-        <p class="app-hint">オフにすると、在庫にない材質のパネルは未配置になります。</p>
+        <p class="app-hint">オフにすると、材料表に使える鋼板がない材質のパネルは未配置になります。</p>
       </section>
 
       <section>
@@ -63,20 +67,22 @@
         <ul id="master-problems" class="app-problems" hidden></ul>
         <div class="app-row">
           <button type="button" id="btn-master">フォルダから読み込む</button>
-          <button type="button" id="btn-master-reset" hidden>内蔵に戻す</button>
+          <button type="button" id="btn-master-reset" hidden>フォルダ指定をやめる</button>
         </div>
-        <p class="app-hint">フォルダ内の pi_codes.json / material_inventory.json / material_mapping.json を使います。無いファイルは内蔵データで補います。</p>
+        <p class="app-hint">フォルダ内の <code>pi_codes.json</code> <code>material_inventory.json</code> <code>material_mapping.json</code> を使います。鋼板サイズは「材料」タブで編集できます。</p>
       </section>
     </aside>
 
     <main class="app-main">
       <nav class="app-tabs">
         <button type="button" class="app-tab" data-tab="input" aria-selected="true">入力<span id="tab-input-count"></span></button>
+        <button type="button" class="app-tab" data-tab="materials" aria-selected="false">材料<span id="tab-materials-count"></span></button>
         <button type="button" class="app-tab" data-tab="result" aria-selected="false" disabled>結果<span id="tab-result-count"></span></button>
         <div class="app-tab-actions" id="result-actions" hidden>
           <span id="result-stale" class="app-stale" hidden>計算中…</span>
           <button type="button" data-export="html">HTMLを保存</button>
-          <button type="button" data-export="tsv">TSVを保存</button>
+          <button type="button" data-export="stocks">鋼板一覧TSV</button>
+          <button type="button" data-export="tsv">パネル別TSV</button>
           <button type="button" data-export="json">JSONを保存</button>
           <button type="button" id="btn-print">印刷</button>
         </div>
@@ -104,12 +110,12 @@
           </div>
           <div id="input-warnings" class="app-warn" hidden></div>
           <div class="app-tablewrap">
-            <table class="app-table">
+            <table class="app-table app-sortable" id="panel-table">
               <thead>
                 <tr>
-                  <th>ID</th><th>品名</th><th>PIコード</th>
-                  <th class="n">幅</th><th class="n">高さ</th><th class="n">数量</th>
-                  <th>材質</th><th class="n">板厚</th><th>回転</th>
+                  <th data-sort="id">ID</th><th data-sort="name">品名</th><th data-sort="pi_code">PIコード</th>
+                  <th class="n" data-sort="width">幅</th><th class="n" data-sort="height">高さ</th><th class="n" data-sort="quantity">数量</th>
+                  <th data-sort="material">材質</th><th class="n" data-sort="thickness">板厚</th><th data-sort="allow_rotation">回転</th>
                 </tr>
               </thead>
               <tbody id="panel-rows"></tbody>
@@ -118,7 +124,53 @@
         </div>
       </section>
 
+      <section class="app-pane" id="pane-materials" hidden>
+        <div class="app-toolbar">
+          <input type="search" id="mat-search" placeholder="資材コード・材質で絞り込み" aria-label="資材コード・材質で絞り込み">
+          <select id="mat-filter" aria-label="材質で絞り込み"></select>
+          <label class="app-check" id="mat-needed-wrap" hidden>
+            <input type="checkbox" id="mat-needed">
+            <span>今回の入力で使う材質だけ</span>
+          </label>
+          <span class="app-spacer"></span>
+          <button type="button" id="mat-undo" disabled>元に戻す</button>
+          <button type="button" id="mat-add">行を追加</button>
+          <button type="button" id="mat-import">取り込む</button>
+          <button type="button" id="mat-export">CSVで保存</button>
+        </div>
+        <div class="app-toolbar">
+          <span id="mat-summary"></span>
+          <button type="button" id="mat-enable-all">表示中をすべて使用</button>
+          <button type="button" id="mat-disable-all">表示中をすべて外す</button>
+          <span class="app-spacer"></span>
+          <span id="mat-status" class="app-muted"></span>
+          <button type="button" id="mat-reset" disabled>内蔵データに戻す</button>
+        </div>
+        <div id="mat-needs" class="app-needs" hidden></div>
+        <div class="app-tablewrap app-gridwrap">
+          <table class="app-table app-sortable app-grid" id="mat-table">
+            <thead>
+              <tr>
+                <th data-sort="enabled">使用</th>
+                <th data-sort="code">資材コード</th>
+                <th data-sort="material">材質</th>
+                <th class="n" data-sort="thickness">板厚</th>
+                <th class="n" data-sort="width">幅</th>
+                <th class="n" data-sort="height">高さ</th>
+                <th class="n" data-sort="area">面積 (m²)</th>
+                <th class="n" data-sort="cost">単価</th>
+                <th class="n" data-sort="availability">在庫数</th>
+                <th aria-label="削除"></th>
+              </tr>
+            </thead>
+            <tbody id="mat-rows"></tbody>
+          </table>
+        </div>
+        <p class="app-hint">セルを直接編集できます。Excelでコピーした範囲は、貼り付けたいセルを選んで Ctrl+V でまとめて入ります。「使用」を外した鋼板は登録したまま、板取りには使いません。在庫数が空欄の行は枚数の上限なしです。変更は自動で保存されます (保存先はこのPC。マスタのフォルダを指定しているときはそのフォルダの <code>material_inventory.json</code>)。</p>
+      </section>
+
       <section class="app-pane" id="pane-result" hidden>
+        <div id="compare" class="app-compare" hidden></div>
         <div id="result"></div>
       </section>
     </main>
@@ -127,6 +179,17 @@
   <dialog id="zoom" class="app-zoom">
     <form method="dialog"><button type="submit" class="app-zoom-close" aria-label="閉じる">閉じる</button></form>
     <div id="zoom-body" class="report"></div>
+  </dialog>
+
+  <dialog id="import-dialog" class="app-dialog">
+    <h3 id="import-title"></h3>
+    <div id="import-warnings" class="app-warn" hidden></div>
+    <p class="app-hint">今の材料表をどうしますか。取り込んだあとも「元に戻す」で戻せます。</p>
+    <div class="app-row">
+      <button type="button" id="import-replace" class="app-primary">置き換える</button>
+      <button type="button" id="import-append">末尾に追加する</button>
+      <button type="button" id="import-cancel">やめる</button>
+    </div>
   </dialog>
 
   <div id="toast" class="app-toast" role="status" hidden></div>

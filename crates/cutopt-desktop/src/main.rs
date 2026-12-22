@@ -11,11 +11,12 @@ use std::sync::Mutex;
 use cutopt_core::report::{PALETTE_STYLE, REPORT_STYLE};
 use cutopt_core::text::decode;
 use cutopt_core::{Settings, Solution};
-use tauri::{AppHandle, State};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-use app::{ExportKind, InputFile, InputPreview, RunOutput};
-use master::MasterInfo;
+use app::{AlgorithmChoice, ExportKind, InputFile, InputPreview, RunOutput};
+use master::{MasterInfo, MasterPaths, StockRow};
 
 /// The last result, kept for the save buttons.
 #[derive(Default)]
@@ -23,11 +24,14 @@ struct AppState {
     last: Mutex<Option<(Solution, String)>>,
 }
 
-fn folder_path(folder: &Option<String>) -> Option<PathBuf> {
-    folder
-        .as_deref()
-        .filter(|f| !f.trim().is_empty())
-        .map(PathBuf::from)
+fn paths(app: &AppHandle, folder: &Option<String>) -> MasterPaths {
+    MasterPaths {
+        folder: folder
+            .as_deref()
+            .filter(|f| !f.trim().is_empty())
+            .map(PathBuf::from),
+        data_dir: app.path().app_data_dir().ok(),
+    }
 }
 
 /// Styles for the report markup, so the window and saved reports look the same.
@@ -37,8 +41,13 @@ fn report_style() -> String {
 }
 
 #[tauri::command]
-fn master_info(folder: Option<String>) -> MasterInfo {
-    master::load(folder_path(&folder).as_deref()).1
+fn algorithms() -> Vec<AlgorithmChoice> {
+    app::algorithm_choices()
+}
+
+#[tauri::command]
+fn master_info(app: AppHandle, folder: Option<String>) -> MasterInfo {
+    master::load(&paths(&app, &folder)).1
 }
 
 #[tauri::command]
@@ -55,6 +64,113 @@ async fn pick_master_folder(app: AppHandle) -> Result<Option<String>, String> {
             Ok(Some(path.display().to_string()))
         }
     }
+}
+
+/// The material table in use.
+#[tauri::command]
+fn inventory_rows(app: AppHandle, folder: Option<String>) -> Vec<StockRow> {
+    master::inventory_rows(&paths(&app, &folder))
+}
+
+/// Store the edited material table and report what is now in use. The rows
+/// come back with their material block filled in.
+#[derive(Serialize)]
+struct SavedInventory {
+    info: MasterInfo,
+    rows: Vec<StockRow>,
+}
+
+#[tauri::command]
+fn save_inventory(
+    app: AppHandle,
+    folder: Option<String>,
+    rows: Vec<StockRow>,
+) -> Result<SavedInventory, String> {
+    let paths = paths(&app, &folder);
+    master::save_inventory(&paths, &rows)?;
+    let (catalog, info) = master::load(&paths);
+    Ok(SavedInventory {
+        info,
+        rows: master::rows_of(&catalog.inventory, &catalog.materials),
+    })
+}
+
+/// Go back to the built-in material table.
+#[tauri::command]
+fn reset_inventory(app: AppHandle, folder: Option<String>) -> Result<SavedInventory, String> {
+    let paths = paths(&app, &folder);
+    master::reset_inventory(&paths)?;
+    let (catalog, info) = master::load(&paths);
+    Ok(SavedInventory {
+        info,
+        rows: master::rows_of(&catalog.inventory, &catalog.materials),
+    })
+}
+
+/// Rows read from a material table file, not stored yet.
+#[derive(Serialize)]
+struct ImportedInventory {
+    name: String,
+    rows: Vec<StockRow>,
+    warnings: Vec<String>,
+}
+
+#[tauri::command]
+async fn import_inventory(
+    app: AppHandle,
+    folder: Option<String>,
+) -> Result<Option<ImportedInventory>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("材料表を取り込む")
+        .add_filter(
+            "材料表 (csv, tsv, txt, json)",
+            &["csv", "tsv", "txt", "json"],
+        )
+        .add_filter("すべてのファイル", &["*"])
+        .blocking_pick_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let bytes = fs::read(&path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+    let (inventory, warnings) = master::parse_inventory_file(&decode(&bytes))?;
+    let (catalog, _) = master::load(&paths(&app, &folder));
+    Ok(Some(ImportedInventory {
+        name: file_name(&path),
+        rows: master::rows_of(&inventory, &catalog.materials),
+        warnings,
+    }))
+}
+
+/// Save the material table as CSV for a spreadsheet. `None` when cancelled.
+#[tauri::command]
+async fn export_inventory(app: AppHandle, rows: Vec<StockRow>) -> Result<Option<String>, String> {
+    let inventory = master::inventory_of(&rows)?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("材料表をCSVで保存")
+        .set_file_name("材料表.csv")
+        .add_filter("CSV", &["csv"])
+        .blocking_save_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let mut path = path.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() {
+        path.set_extension("csv");
+    }
+    fs::write(&path, app::inventory_csv(&inventory))
+        .map_err(|e| format!("{} に保存できません: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 #[tauri::command]
@@ -74,12 +190,8 @@ async fn pick_input(app: AppHandle) -> Result<Option<InputFile>, String> {
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
     let bytes = fs::read(&path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
     Ok(Some(InputFile {
-        name,
+        name: file_name(&path),
         text: decode(&bytes),
     }))
 }
@@ -96,19 +208,25 @@ fn sample_input() -> InputFile {
 }
 
 #[tauri::command]
-fn preview_input(text: String) -> Result<InputPreview, String> {
-    app::preview(&text)
+fn preview_input(
+    app: AppHandle,
+    text: String,
+    master_folder: Option<String>,
+) -> Result<InputPreview, String> {
+    let (catalog, _) = master::load(&paths(&app, &master_folder));
+    app::preview(&text, &catalog)
 }
 
 #[tauri::command]
 async fn run_optimize(
+    app: AppHandle,
     state: State<'_, AppState>,
     text: String,
     name: String,
     settings: Settings,
     master_folder: Option<String>,
 ) -> Result<RunOutput, String> {
-    let (catalog, _) = master::load(folder_path(&master_folder).as_deref());
+    let (catalog, _) = master::load(&paths(&app, &master_folder));
     let title = format!("切断計画 {name}");
     let (solution, output) = app::run(&text, &title, &settings, &catalog)?;
     *state.last.lock().map_err(|e| e.to_string())? = Some((solution, title));
@@ -158,8 +276,14 @@ fn main() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             report_style,
+            algorithms,
             master_info,
             pick_master_folder,
+            inventory_rows,
+            save_inventory,
+            reset_inventory,
+            import_inventory,
+            export_inventory,
             pick_input,
             decode_file,
             sample_input,

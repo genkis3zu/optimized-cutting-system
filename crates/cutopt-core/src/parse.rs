@@ -138,7 +138,11 @@ fn parse_json(text: &str) -> Result<ParseOutput, String> {
     Ok(out)
 }
 
-fn parse_delimited(text: &str) -> Result<ParseOutput, String> {
+/// Split tab- or comma-separated text into normalized cells. Blank lines and
+/// `#` comment lines are dropped. The delimiter is a tab when the first line
+/// has one, a comma otherwise.
+pub(crate) fn read_table(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let text = text.trim_start_matches('\u{FEFF}');
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
@@ -164,6 +168,11 @@ fn parse_delimited(text: &str) -> Result<ParseOutput, String> {
         let record = record.map_err(|e| format!("行を読めません: {e}"))?;
         rows.push(record.iter().map(normalize).collect());
     }
+    Ok(rows)
+}
+
+fn parse_delimited(text: &str) -> Result<ParseOutput, String> {
+    let rows = read_table(text)?;
 
     // A header row has no number in the width position of a plain panel list.
     let headerless = rows[0].get(1).and_then(|s| parse_number(s)).is_some();

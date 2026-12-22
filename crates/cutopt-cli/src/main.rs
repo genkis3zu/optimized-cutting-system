@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use cutopt_core::{plan, report, Catalog, Inventory, MaterialMap, PiTable, Settings};
+use cutopt_core::{plan, report, Algorithm, Catalog, Inventory, MaterialMap, PiTable, Settings};
 
 /// 鋼板切断最適化 (ギロチンカット)
 #[derive(Parser, Debug)]
@@ -41,6 +41,10 @@ struct Args {
     #[arg(long)]
     no_rotation: bool,
 
+    /// 配置アルゴリズム: auto (全パターンから最良) / ffd / bfd / blf
+    #[arg(long, default_value = "auto")]
+    algorithm: String,
+
     /// 在庫にない材質に使う鋼板サイズ (例 1500x3100)。none で未配置にする
     #[arg(long, default_value = "1500x3100", value_name = "WxH")]
     default_sheet: String,
@@ -56,6 +60,10 @@ struct Args {
     /// パネル別の使用鋼板TSVの出力先
     #[arg(long, value_name = "FILE")]
     tsv: Option<PathBuf>,
+
+    /// 使用鋼板一覧TSV (鋼板サイズごとの枚数) の出力先
+    #[arg(long, value_name = "FILE")]
+    stock_tsv: Option<PathBuf>,
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -116,6 +124,12 @@ fn run(args: Args) -> Result<bool, String> {
         edge_margin: args.margin,
         allow_rotation: !args.no_rotation,
         default_sheet: parse_sheet(&args.default_sheet)?,
+        algorithm: Algorithm::parse(&args.algorithm).ok_or_else(|| {
+            format!(
+                "アルゴリズム '{}' は auto / ffd / bfd / blf のいずれかで指定してください",
+                args.algorithm
+            )
+        })?,
     };
 
     let mut catalog = Catalog::default();
@@ -157,6 +171,10 @@ fn run(args: Args) -> Result<bool, String> {
         let json = serde_json::to_string_pretty(&solution).map_err(|e| e.to_string())?;
         write(path, &json)?;
         println!("JSON: {}", path.display());
+    }
+    if let Some(path) = &args.stock_tsv {
+        write(path, &report::stock_tsv(&solution))?;
+        println!("使用鋼板一覧TSV: {}", path.display());
     }
     if let Some(path) = &args.tsv {
         write(path, &report::panel_tsv(&solution))?;
