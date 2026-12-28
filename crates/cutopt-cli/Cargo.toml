@@ -1,0 +1,15 @@
+[package]
+name = "cutopt-cli"
+description = "Command line front end for cutopt-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cutopt"
+path = "src/main.rs"
+
+[dependencies]
+cutopt-core = { path = "../cutopt-core" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"

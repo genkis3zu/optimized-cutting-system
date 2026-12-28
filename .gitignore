@@ -114,3 +114,12 @@ exports/temp_*
 
 # Claude Code specific
 .claude/settings.local.json
+# Rust
+/target/
+
+# Tauri build output
+/crates/cutopt-desktop/gen/
+
+# Desktop UI test
+/crates/cutopt-desktop/e2e/node_modules/
+/crates/cutopt-desktop/e2e/shots/
