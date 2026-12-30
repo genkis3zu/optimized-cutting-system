@@ -10,18 +10,26 @@ use std::sync::Mutex;
 
 use cutopt_core::report::{PALETTE_STYLE, REPORT_STYLE};
 use cutopt_core::text::decode;
-use cutopt_core::{Settings, Solution};
+use cutopt_core::{CarryOver, OffcutGroup, Remnant, RemnantStock, Settings, Solution};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-use app::{AlgorithmChoice, ExportKind, InputFile, InputPreview, RunOutput};
+use app::{AlgorithmChoice, CarryOverPreview, ExportKind, InputFile, InputPreview, RunOutput};
 use master::{AliasRow, MasterInfo, MasterPaths, StockRow};
 
-/// The last result, kept for the save buttons.
+/// The last result, kept for the save buttons and for confirming it.
+struct LastPlan {
+    solution: Solution,
+    title: String,
+    /// Set once the plan has been applied to the remnant stock, so that it
+    /// cannot be applied twice.
+    confirmed: bool,
+}
+
 #[derive(Default)]
 struct AppState {
-    last: Mutex<Option<(Solution, String)>>,
+    last: Mutex<Option<LastPlan>>,
 }
 
 fn paths(app: &AppHandle, folder: &Option<String>) -> MasterPaths {
@@ -274,7 +282,11 @@ async fn run_optimize(
     let (catalog, _) = master::load(&paths(&app, &master_folder));
     let title = format!("切断計画 {name}");
     let (solution, output) = app::run(&text, &title, &settings, &catalog)?;
-    *state.last.lock().map_err(|e| e.to_string())? = Some((solution, title));
+    *state.last.lock().map_err(|e| e.to_string())? = Some(LastPlan {
+        solution,
+        title,
+        confirmed: false,
+    });
     Ok(output)
 }
 
@@ -289,12 +301,12 @@ async fn export_result(
     let kind = ExportKind::parse(&kind)?;
     let (content, file_name) = {
         let last = state.last.lock().map_err(|e| e.to_string())?;
-        let Some((solution, title)) = last.as_ref() else {
+        let Some(plan) = last.as_ref() else {
             return Err("先に最適化を実行してください".to_string());
         };
         (
-            app::export_content(solution, title, kind)?,
-            app::export_file_name(title, kind),
+            app::export_content(&plan.solution, &plan.title, kind)?,
+            app::export_file_name(&plan.title, kind),
         )
     };
     let picked = app
@@ -313,6 +325,130 @@ async fn export_result(
     }
     fs::write(&path, content).map_err(|e| format!("{} に保存できません: {e}", path.display()))?;
     Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
+fn remnant_uses() -> Vec<AlgorithmChoice> {
+    app::remnant_uses()
+}
+
+/// The remnant stock in use (残材在庫).
+#[tauri::command]
+fn remnant_rows(app: AppHandle, folder: Option<String>) -> Vec<Remnant> {
+    master::remnant_rows(&paths(&app, &folder))
+}
+
+/// The remnant stock after a change, with what the window shows about it.
+#[derive(Serialize)]
+struct SavedRemnants {
+    info: MasterInfo,
+    rows: Vec<Remnant>,
+}
+
+fn saved_remnants(paths: &MasterPaths) -> SavedRemnants {
+    let (catalog, info) = master::load(paths);
+    SavedRemnants {
+        info,
+        rows: catalog.remnants.items().to_vec(),
+    }
+}
+
+#[tauri::command]
+fn save_remnants(
+    app: AppHandle,
+    folder: Option<String>,
+    rows: Vec<Remnant>,
+) -> Result<SavedRemnants, String> {
+    let paths = paths(&app, &folder);
+    master::save_remnants(&paths, &rows)?;
+    Ok(saved_remnants(&paths))
+}
+
+/// Save the remnant stock as CSV for a spreadsheet. `None` when cancelled.
+#[tauri::command]
+async fn export_remnants(app: AppHandle, rows: Vec<Remnant>) -> Result<Option<String>, String> {
+    let stock = RemnantStock::from_items(rows)?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("残材在庫をCSVで保存")
+        .set_file_name("残材在庫.csv")
+        .add_filter("CSV", &["csv"])
+        .blocking_save_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let mut path = path.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() {
+        path.set_extension("csv");
+    }
+    fs::write(&path, app::remnant_csv(&stock))
+        .map_err(|e| format!("{} に保存できません: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// What confirming the last result would take out of and put into the
+/// remnant stock.
+#[tauri::command]
+fn carry_over_preview(state: State<'_, AppState>) -> Result<CarryOverPreview, String> {
+    let last = state.last.lock().map_err(|e| e.to_string())?;
+    let Some(plan) = last.as_ref() else {
+        return Err("先に最適化を実行してください".to_string());
+    };
+    Ok(app::carry_over_preview(&plan.solution))
+}
+
+/// The remnant stock after a plan was confirmed.
+#[derive(Serialize)]
+struct ConfirmedPlan {
+    done: CarryOver,
+    info: MasterInfo,
+    rows: Vec<Remnant>,
+}
+
+/// Confirm the last result: take the remnants it cuts from out of the stock
+/// and register the leftovers in `keep`. A plan is applied once.
+#[tauri::command]
+fn confirm_plan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<String>,
+    keep: Vec<OffcutGroup>,
+    date: String,
+) -> Result<ConfirmedPlan, String> {
+    let paths = paths(&app, &folder);
+    let mut last = state.last.lock().map_err(|e| e.to_string())?;
+    let Some(plan) = last.as_mut() else {
+        return Err("先に最適化を実行してください".to_string());
+    };
+    if plan.confirmed {
+        return Err("この結果は確定済みです".to_string());
+    }
+    let done = master::confirm_plan(&paths, &plan.solution, &keep, &date, &plan.title)?;
+    plan.confirmed = true;
+    let saved = saved_remnants(&paths);
+    Ok(ConfirmedPlan {
+        done,
+        info: saved.info,
+        rows: saved.rows,
+    })
+}
+
+/// Take back a confirmation: put the remnant stock back as it was before
+/// (`rows`) and let the result be confirmed again.
+#[tauri::command]
+fn cancel_confirmation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<String>,
+    rows: Vec<Remnant>,
+) -> Result<SavedRemnants, String> {
+    let paths = paths(&app, &folder);
+    master::save_remnants(&paths, &rows)?;
+    if let Some(plan) = state.last.lock().map_err(|e| e.to_string())?.as_mut() {
+        plan.confirmed = false;
+    }
+    Ok(saved_remnants(&paths))
 }
 
 fn main() {
@@ -339,6 +475,13 @@ fn main() {
             preview_input,
             run_optimize,
             export_result,
+            remnant_uses,
+            remnant_rows,
+            save_remnants,
+            export_remnants,
+            carry_over_preview,
+            confirm_plan,
+            cancel_confirmation,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the cutopt window");

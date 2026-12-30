@@ -6,7 +6,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use cutopt_core::text::decode;
-use cutopt_core::{Catalog, Inventory, MaterialMap, PiTable, StockSheet};
+use cutopt_core::{
+    CarryOver, Catalog, Inventory, MaterialMap, OffcutGroup, PiTable, Remnant, RemnantStock,
+    Solution, StockSheet,
+};
 use serde::{Deserialize, Serialize};
 
 const BUILTIN_PI: &str = include_str!("../../../data/pi_codes.json");
@@ -16,6 +19,8 @@ const BUILTIN_MAPPING: &str = include_str!("../../../config/material_mapping.jso
 pub const PI_FILE: &str = "pi_codes.json";
 pub const INVENTORY_FILE: &str = "material_inventory.json";
 pub const MAPPING_FILE: &str = "material_mapping.json";
+/// Remnants on hand (残材在庫). Has no built-in copy: the stock starts empty.
+pub const REMNANT_FILE: &str = "remnants.json";
 
 /// Where master files may live.
 #[derive(Debug, Clone, Default)]
@@ -43,6 +48,14 @@ impl MasterPaths {
             .or(self.data_dir.as_ref())
             .map(|dir| dir.join(MAPPING_FILE))
     }
+
+    /// Where the remnant stock is written, by the same rule.
+    pub fn remnant_target(&self) -> Option<PathBuf> {
+        self.folder
+            .as_ref()
+            .or(self.data_dir.as_ref())
+            .map(|dir| dir.join(REMNANT_FILE))
+    }
 }
 
 /// Which copy of a master file is in use.
@@ -69,6 +82,10 @@ pub struct MasterInfo {
     /// Entries of the material name table (色と材質の対応).
     pub aliases: usize,
     pub mapping_source: Source,
+    /// Rows of the remnant stock (残材在庫).
+    pub remnants: usize,
+    /// Remnant pieces on hand in ticked rows.
+    pub remnant_pieces: u32,
     /// Files that were found but could not be used.
     pub problems: Vec<String>,
 }
@@ -120,6 +137,8 @@ pub fn load(paths: &MasterPaths) -> (Catalog, MasterInfo) {
         inventory_source: Source::Builtin,
         aliases: 0,
         mapping_source: Source::Builtin,
+        remnants: 0,
+        remnant_pieces: 0,
         problems: Vec::new(),
     };
     if let Some(dir) = &paths.folder {
@@ -145,17 +164,28 @@ pub fn load(paths: &MasterPaths) -> (Catalog, MasterInfo) {
         &mut info,
     );
 
+    let (remnants, _) = read_file(
+        paths,
+        REMNANT_FILE,
+        "[]",
+        RemnantStock::from_json,
+        &mut info,
+    );
+
     info.pi_codes = pi.len();
     info.stock_sizes = inventory.len();
     info.stock_enabled = inventory.sheets().iter().filter(|s| s.enabled).count();
     info.inventory_source = inventory_source;
     info.aliases = materials.len();
     info.mapping_source = mapping_source;
+    info.remnants = remnants.len();
+    info.remnant_pieces = remnants.pieces();
     (
         Catalog {
             pi,
             materials,
             inventory,
+            remnants,
         },
         info,
     )
@@ -221,6 +251,7 @@ impl StockRow {
             cost: self.cost,
             availability: self.availability.unwrap_or(u32::MAX),
             enabled: self.enabled,
+            remnant: false,
         })
     }
 }
@@ -346,6 +377,44 @@ pub fn reset_mapping(paths: &MasterPaths) -> Result<(), String> {
         fs::remove_file(&path).map_err(|e| format!("{} を削除できません: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// The remnant stock in use, for the window.
+pub fn remnant_rows(paths: &MasterPaths) -> Vec<Remnant> {
+    load(paths).0.remnants.items().to_vec()
+}
+
+fn write_remnants(paths: &MasterPaths, stock: &RemnantStock) -> Result<(), String> {
+    let target = paths
+        .remnant_target()
+        .ok_or_else(|| "残材在庫の保存先が決まっていません".to_string())?;
+    if let Some(dir) = target.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
+    }
+    fs::write(&target, stock.to_json())
+        .map_err(|e| format!("{} に保存できません: {e}", target.display()))
+}
+
+/// Check and store the remnant stock. Nothing is written when a row is invalid.
+pub fn save_remnants(paths: &MasterPaths, rows: &[Remnant]) -> Result<(), String> {
+    let stock = RemnantStock::from_items(rows.to_vec())?;
+    write_remnants(paths, &stock)
+}
+
+/// Confirm a plan against the remnant stock on disk: the remnants it cuts
+/// from are taken out, the leftovers in `keep` are registered, and the stock
+/// is written back.
+pub fn confirm_plan(
+    paths: &MasterPaths,
+    solution: &Solution,
+    keep: &[OffcutGroup],
+    registered_on: &str,
+    source: &str,
+) -> Result<CarryOver, String> {
+    let mut stock = load(paths).0.remnants;
+    let done = stock.carry_over(solution, keep, registered_on, source);
+    write_remnants(paths, &stock)?;
+    Ok(done)
 }
 
 /// Read a material table file the user picked: the JSON master format or a
@@ -604,6 +673,93 @@ mod tests {
         reset_inventory(&paths).unwrap();
         assert!(dir.join("picked").join(INVENTORY_FILE).is_file());
         assert_eq!(load(&local).1.stock_sizes, 162);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn remnant_stock_starts_empty_and_follows_confirmed_plans() {
+        let dir = temp_dir("remnants");
+        let paths = MasterPaths {
+            folder: None,
+            data_dir: Some(dir.join("data")),
+        };
+        let (catalog, info) = load(&paths);
+        assert!(catalog.remnants.is_empty());
+        assert_eq!((info.remnants, info.remnant_pieces), (0, 0));
+        assert!(info.problems.is_empty());
+
+        // First plan: confirm and keep everything with a short side of 300 mm or more.
+        let panels = cutopt_core::parse_panels(include_str!("../../../sample_data/input.txt"))
+            .unwrap()
+            .panels;
+        let settings = cutopt_core::Settings::default();
+        let first = cutopt_core::optimize(&panels, &catalog, &settings);
+        let keep: Vec<_> = cutopt_core::offcut_groups(&first)
+            .into_iter()
+            .filter(|g| g.short_side() >= 300.0)
+            .collect();
+        assert!(!keep.is_empty());
+        let done = confirm_plan(&paths, &first, &keep, "2026-12-30", "切断計画 A").unwrap();
+        assert_eq!(done.used, 0);
+        assert!(done.added > 0);
+        assert!(dir.join("data").join(REMNANT_FILE).is_file());
+
+        let (catalog, info) = load(&paths);
+        assert_eq!(info.remnants, keep.len());
+        assert_eq!(info.remnant_pieces, done.added);
+        let rows = remnant_rows(&paths);
+        assert_eq!(rows[0].id, "R-0001");
+        assert_eq!(rows[0].registered_on, "2026-12-30");
+
+        // Second plan cuts from the stock; confirming it takes those pieces out.
+        let second = cutopt_core::optimize(&panels, &catalog, &settings);
+        assert!(second.remnant_sheets() > 0);
+        let done = confirm_plan(&paths, &second, &[], "2026-12-31", "切断計画 B").unwrap();
+        assert_eq!(done.used as usize, second.remnant_sheets());
+        assert_eq!(done.added, 0);
+        assert!(done.problems.is_empty());
+        assert_eq!(
+            load(&paths).1.remnant_pieces,
+            info.remnant_pieces - done.used
+        );
+
+        // Edits from the window: checked before anything is written.
+        let mut rows = remnant_rows(&paths);
+        let kept = rows.len();
+        rows[0].quantity = 7;
+        rows[0].enabled = false;
+        save_remnants(&paths, &rows).unwrap();
+        let saved = remnant_rows(&paths);
+        assert_eq!((saved[0].quantity, saved[0].enabled), (7, false));
+        rows[1].id = rows[0].id.clone();
+        assert!(save_remnants(&paths, &rows).unwrap_err().contains("重複"));
+        rows[1].id = "X".to_string();
+        rows[1].width = -1.0;
+        assert!(save_remnants(&paths, &rows)
+            .unwrap_err()
+            .starts_with("2行目"));
+        assert_eq!(remnant_rows(&paths).len(), kept);
+
+        // With a master folder picked, the stock lives there.
+        let picked = MasterPaths {
+            folder: Some(dir.join("picked")),
+            data_dir: paths.data_dir.clone(),
+        };
+        fs::create_dir_all(dir.join("picked")).unwrap();
+        save_remnants(&picked, &rows[..1]).unwrap();
+        assert!(dir.join("picked").join(REMNANT_FILE).is_file());
+        let (_, info) = load(&picked);
+        assert_eq!(info.remnants, 1);
+        assert!(info.from_folder.contains(&REMNANT_FILE.to_string()));
+        // A broken file is reported and the stock counts as empty.
+        fs::write(dir.join("picked").join(REMNANT_FILE), "{").unwrap();
+        let (catalog, info) = load(&picked);
+        assert_eq!(info.problems.len(), 1);
+        assert_eq!(
+            catalog.remnants.len(),
+            kept,
+            "falls back to the copy on this PC"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -353,6 +353,129 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
     check('reset to built-in master re-runs', (await text('#master-source')) === '内蔵データ' && back[1] === '135' && (await js('return localStorage.getItem("cutopt.masterFolder")')) === null, JSON.stringify(back));
     await shot('08_final');
 
+    // ---- Remnant stock: confirm a plan, cut the next one from what it left ----
+    const cardTexts = () => js('return [...document.querySelectorAll("#result .cards .card")].map(c => c.textContent)');
+    const remCount = () => js('return document.querySelectorAll("#rem-rows tr[data-id]").length');
+    const remCell = (rowIndex, key) => js(`return document.querySelectorAll("#rem-rows tr[data-id]")[arguments[0]].querySelector("[data-key='" + arguments[1] + "']").value`, rowIndex, key);
+    const setRemCell = (rowIndex, key, value) => js(`
+      const i = document.querySelectorAll("#rem-rows tr[data-id]")[arguments[0]].querySelector("input[data-key='" + arguments[1] + "']");
+      i.focus(); i.value = arguments[2]; i.dispatchEvent(new Event("change", { bubbles: true }));`, rowIndex, key, value);
+    const piecesOnHand = async () => parseInt(await text('#tab-remnants-count'), 10);
+    const today = (() => { const n = new Date(); const two = (v) => String(v).padStart(2, '0'); return `${n.getFullYear()}-${two(n.getMonth() + 1)}-${two(n.getDate())}`; })();
+
+    await d.findElement(By.css('[data-tab="result"]')).click();
+    check('remnant stock starts empty and the plan can be confirmed', (await text('#tab-remnants-count')) === '0枚' && (await js('return !document.getElementById("plan-bar").hidden && !document.getElementById("plan-open").hidden && document.getElementById("plan-confirmed").hidden')), await text('#tab-remnants-count'));
+    check('report names the remnant rule', (await text('#result .sub')).includes('残材を先に使う') && !(await cardTexts())[1].includes('ほかに残材'));
+
+    await d.findElement(By.id('btn-confirm')).click();
+    await d.wait(async () => await js('return document.getElementById("confirm-dialog").open'), 8000);
+    const boxes = () => js('return [...document.querySelectorAll("#confirm-rows input[type=checkbox]")].map(b => [b.checked, Number(b.dataset.short), Number(b.dataset.count)])');
+    let listed = await boxes();
+    check('dialog lists the leftovers, ticked from 100 mm up', listed.length > 20 && (await js('return document.getElementById("confirm-min").value')) === '100' && listed.every(([on, short]) => on === (short >= 100)) && (await text('#confirm-used')).includes('残材を使っていません'), `${listed.length} sizes / ${await text('#confirm-count')}`);
+    await js('const i = document.getElementById("confirm-min"); i.value = "300"; i.dispatchEvent(new Event("input", { bubbles: true }))');
+    listed = await boxes();
+    const kept = listed.filter(([on]) => on);
+    const keptPieces = kept.reduce((sum, b) => sum + b[2], 0);
+    check('the size limit re-ticks the list', kept.length > 0 && kept.length < listed.length && listed.every(([on, short]) => on === (short >= 300)) && (await text('#confirm-count')) === `${listed.length}種類中 ${kept.length}種類 ・ ${keptPieces}枚を登録`, await text('#confirm-count'));
+    await shot('11_confirm_dialog');
+    await d.findElement(By.id('confirm-ok')).click();
+    await d.wait(async () => await js('return !document.getElementById("plan-confirmed").hidden'), 8000);
+    check('confirming registers the ticked leftovers', (await text('#plan-confirmed-text')).includes(`残材 0枚を在庫から引き、${keptPieces}枚を登録しました`) && (await piecesOnHand()) === keptPieces && (await js('return document.getElementById("plan-open").hidden && !document.getElementById("btn-unconfirm").hidden')), `${await text('#plan-confirmed-text')} | ${await text('#tab-remnants-count')}`);
+
+    await d.findElement(By.id('btn-show-remnants')).click();
+    await sleep(300);
+    check('remnant table shows the new rows', (await remCount()) === kept.length && (await remCell(0, 'id')) === 'R-0001' && (await remCell(0, 'registered_on')) === today && (await remCell(0, 'source')).startsWith('切断計画 サンプル') && (await text('#rem-summary')).startsWith(`${kept.length}件 ・ 使用できる残材 ${keptPieces}枚`), `${await remCount()} rows / ${await text('#rem-summary')}`);
+    check('largest leftover first, at least 300 mm on its short side', Math.min(Number(await remCell(0, 'width')), Number(await remCell(0, 'height'))) >= 300);
+    await shot('12_remnants');
+
+    // A confirmed plan is a record: settings no longer recompute it.
+    await d.findElement(By.css('[data-tab="result"]')).click();
+    const confirmedCount = await text('#tab-result-count');
+    await setKerf("25");
+    await sleep(1200);
+    check('a confirmed plan is not recomputed', (await text('#result .sub')).includes('切断代 3mm') && (await text('#tab-result-count')) === confirmedCount && (await js('return !document.getElementById("plan-confirmed").hidden')));
+    await setKerf("3");
+    await sleep(600);
+
+    // Planning the same order again cuts from the remnants first.
+    await d.findElement(By.id('btn-run')).click();
+    await d.wait(async () => ((await cardTexts())[1] || '').includes('ほかに残材'), 20000);
+    const fromRemnants = parseInt(/ほかに残材 (\d+)枚/.exec((await cardTexts())[1])[1], 10);
+    const remnantLabels = await js('return [...document.querySelectorAll("#result .sheetcard header strong")].map(e => e.textContent).filter(t => t.startsWith("残材 "))');
+    const newSheets = parseInt((await js('return document.querySelector("#result .cards .card:nth-child(2) b").textContent')), 10);
+    check('the tab shows new sheets and remnants apart', (await text('#tab-result-count')).startsWith(`${newSheets}枚 + 残材${fromRemnants}枚 ・ `) && newSheets < 135, await text('#tab-result-count'));
+    check('the next plan cuts from remnants before new sheets', fromRemnants > 0 && remnantLabels.length > 0 && (await js('return [...document.querySelectorAll("#result .tablewrap")][0].innerText.includes("残材 ")')) && (await js('return !document.getElementById("plan-open").hidden && document.getElementById("plan-confirmed").hidden')), `${fromRemnants} remnant sheets, ${remnantLabels.length} layouts`);
+    await shot('13_plan_with_remnants');
+    await d.findElement(By.css('[data-tab="materials"]')).click();
+    const chipTexts = await js('return [...document.querySelectorAll("#mat-needs .app-need")].map(c => c.textContent)');
+    check('material chips show remnants on hand', chipTexts.some(c => / ・ 残材 \d+枚$/.test(c)), JSON.stringify(chipTexts));
+    await d.findElement(By.css('[data-tab="result"]')).click();
+
+    // The rule can be switched off for a plan.
+    const setRemnantUse = (v) => js('const e = document.getElementById("set-remnants"); e.value = arguments[0]; e.dispatchEvent(new Event("input", { bubbles: true }))', v);
+    await setRemnantUse('off');
+    await d.wait(async () => (await text('#result .sub')).includes('残材を使わない'), 10000);
+    check('switched off, remnants are left alone', !(await cardTexts())[1].includes('ほかに残材') && (await js('return JSON.parse(localStorage.getItem("cutopt.settings")).remnants')) === 'off');
+    await setRemnantUse('first');
+    await d.wait(async () => ((await cardTexts())[1] || '').includes(`ほかに残材 ${fromRemnants}枚`), 10000);
+
+    // Confirm the second plan without keeping anything: only the used pieces leave the stock.
+    await d.findElement(By.id('btn-confirm')).click();
+    await d.wait(async () => await js('return document.getElementById("confirm-dialog").open'), 8000);
+    check('dialog names the remnants the plan uses', (await text('#confirm-used')).includes('R-00') && (await text('#confirm-used')).endsWith(`(計 ${fromRemnants}枚)`), await text('#confirm-used'));
+    await d.findElement(By.id('confirm-none')).click();
+    check('nothing ticked', (await text('#confirm-count')).endsWith('0種類 ・ 0枚を登録'), await text('#confirm-count'));
+    await d.findElement(By.id('confirm-ok')).click();
+    await d.wait(async () => await js('return !document.getElementById("plan-confirmed").hidden'), 8000);
+    check('used remnants are taken out of the stock', (await piecesOnHand()) === keptPieces - fromRemnants && (await text('#plan-confirmed-text')).includes(`残材 ${fromRemnants}枚を在庫から引き、0枚を登録しました`), `${await text('#tab-remnants-count')} | ${await text('#plan-confirmed-text')}`);
+
+    // Taking the confirmation back restores the stock.
+    await d.findElement(By.id('btn-unconfirm')).click();
+    await d.wait(async () => (await piecesOnHand()) === keptPieces, 8000);
+    check('cancelling a confirmation puts the stock back', (await js('return !document.getElementById("plan-open").hidden && document.getElementById("plan-confirmed").hidden')) && (await text('#toast')).includes('確定を取り消し'));
+
+    // Editing the stock by hand
+    await d.findElement(By.css('[data-tab="remnants"]')).click();
+    await sleep(300);
+    check('rows are back after the cancel', (await remCount()) === kept.length);
+    const firstQty = Number(await remCell(0, 'quantity'));
+    await js('document.querySelector("#rem-rows tr[data-id] input[type=checkbox]").click()');
+    await d.wait(async () => (await piecesOnHand()) === keptPieces - firstQty, 8000);
+    check('unticking a remnant takes it out of use', (await text('#rem-status')) === '保存しました' && (await text('#rem-summary')).includes(`使用できる残材 ${keptPieces - firstQty}枚`), await text('#rem-summary'));
+    await setRemCell(0, 'quantity', 'x');
+    check('a bad count is refused', (await remCell(0, 'quantity')) === String(firstQty) && (await js('return document.getElementById("toast").classList.contains("app-error") && !document.getElementById("toast").hidden')), await text('#toast'));
+    await setRemCell(0, 'id', await remCell(1, 'id'));
+    await sleep(900);
+    check('a duplicate number is not saved', (await text('#rem-status')) === '保存できませんでした' && (await text('#toast')).includes('重複'), await text('#toast'));
+    await d.findElement(By.id('rem-undo')).click();
+    await d.wait(async () => (await text('#rem-status')) === '保存しました', 8000);
+    check('undo restores the number', (await remCell(0, 'id')) === 'R-0001');
+
+    await d.findElement(By.id('rem-add')).click();
+    await sleep(400);
+    const lastRow = kept.length;
+    check('a row is added by hand with the next number', (await remCount()) === kept.length + 1 && (await remCell(lastRow, 'id')) === `R-${String(kept.length + 1).padStart(4, '0')}` && (await remCell(lastRow, 'source')) === '手入力' && (await remCell(lastRow, 'registered_on')) === today, await remCell(lastRow, 'id'));
+    await setRemCell(lastRow, 'width', '1234');
+    await setRemCell(lastRow, 'quantity', '3');
+    await d.wait(async () => (await piecesOnHand()) === keptPieces - firstQty + 3, 8000);
+    check('the new row counts as stock', (await js('return document.querySelectorAll("#rem-rows tr[data-id]")[arguments[0]].querySelector("[data-key=area]").textContent', lastRow)) === (1234 * 500 / 1e6).toFixed(3));
+    await js('document.querySelector(\'#rem-table th[data-sort="width"]\').click(); document.querySelector(\'#rem-table th[data-sort="width"]\').click()');
+    const widest = Number(await remCell(0, 'width'));
+    const widths2 = await js('return [...document.querySelectorAll("#rem-rows tr[data-id] input[data-key=width]")].map(i => Number(i.value))');
+    check('remnant table sorts by a column', widths2.every((w) => w <= widest) && (await js('return document.querySelector(\'#rem-table th[data-sort="width"]\').getAttribute("aria-sort")')) === 'descending');
+    await js('document.querySelector(\'#rem-table th[data-sort="width"]\').click()');
+    await js('document.querySelector("#rem-rows tr[data-id]:last-child .app-delete").click()');
+    await d.wait(async () => (await piecesOnHand()) === keptPieces - firstQty, 8000);
+    check('a row is deleted', (await remCount()) === kept.length);
+
+    // The stock survives a restart.
+    await js('location.reload()');
+    await sleep(1500);
+    await d.wait(async () => !(await js('return document.body.classList.contains("app-loading")')), 15000);
+    await d.findElement(By.css('[data-tab="remnants"]')).click();
+    check('remnant stock is kept after a restart', (await piecesOnHand()) === keptPieces - firstQty && (await remCount()) === kept.length && (await js('return !document.querySelector("#rem-rows tr[data-id] input[type=checkbox]").checked')) && (await js('return document.getElementById("set-remnants").value')) === 'first', await text('#tab-remnants-count'));
+    await shot('14_remnants_final');
+
     console.log(failures === 0 ? 'ALL PASSED' : `${failures} FAILED`);
   } catch (e) {
     console.log('EXCEPTION', e.message);

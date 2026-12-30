@@ -4,8 +4,9 @@
 use std::time::Instant;
 
 use cutopt_core::{
-    material_blocks, optimize, parse_panels, report, Algorithm, AlgorithmSummary, BlockNeed,
-    Catalog, Inventory, Panel, Settings, Solution, StockChoice,
+    material_blocks, offcut_groups, optimize, parse_panels, report, used_remnants, Algorithm,
+    AlgorithmSummary, BlockNeed, Catalog, Inventory, OffcutGroup, Panel, RemnantStock, RemnantUse,
+    Settings, Solution, StockChoice, UsedRemnant,
 };
 use serde::Serialize;
 
@@ -72,6 +73,16 @@ pub fn stock_choices() -> Vec<AlgorithmChoice> {
         .collect()
 }
 
+pub fn remnant_uses() -> Vec<AlgorithmChoice> {
+    RemnantUse::ALL
+        .into_iter()
+        .map(|c| AlgorithmChoice {
+            key: c.key(),
+            label: c.label(),
+        })
+        .collect()
+}
+
 /// Reject settings the optimizer cannot work with.
 pub fn check_settings(settings: &Settings) -> Result<(), String> {
     let ok = |v: f64| v.is_finite() && v >= 0.0;
@@ -101,6 +112,8 @@ pub struct RunOutput {
     pub elapsed_ms: f64,
     /// The same input under every algorithm, the chosen one included.
     pub comparison: Vec<AlgorithmSummary>,
+    /// Sheets of the plan that are remnants from stock.
+    pub remnant_sheets: usize,
 }
 
 fn summarize(solution: &Solution) -> AlgorithmSummary {
@@ -158,8 +171,30 @@ pub fn run(
         efficiency: solution.efficiency,
         elapsed_ms,
         comparison,
+        remnant_sheets: solution.remnant_sheets(),
     };
     Ok((solution, output))
+}
+
+/// What confirming a plan would do to the remnant stock, for the dialog.
+#[derive(Debug, Clone, Serialize)]
+pub struct CarryOverPreview {
+    /// Remnants the plan cuts from; they leave the stock.
+    pub used: Vec<UsedRemnant>,
+    /// Leftovers of the plan that can be registered, largest first.
+    pub groups: Vec<OffcutGroup>,
+}
+
+pub fn carry_over_preview(solution: &Solution) -> CarryOverPreview {
+    CarryOverPreview {
+        used: used_remnants(solution),
+        groups: offcut_groups(solution),
+    }
+}
+
+/// The remnant stock as a CSV file that Excel opens with the right encoding.
+pub fn remnant_csv(stock: &RemnantStock) -> String {
+    format!("\u{FEFF}{}", stock.to_table(','))
 }
 
 /// File formats the result can be saved as.
@@ -413,6 +448,56 @@ mod tests {
         assert!(output.body.contains("鋼板の選び方 枚数優先"));
         // The comparison keeps the chosen stock rule for every algorithm.
         assert!(output.comparison.iter().all(|c| c.pieces_placed == 477));
+    }
+
+    #[test]
+    fn confirm_preview_lists_what_a_plan_uses_and_leaves() {
+        let (mut catalog, _) = master::load(&master::MasterPaths::default());
+        let order = "id,width,height,quantity,material,thickness\nP,400,300,8,KW90,0.5\n";
+        let no_rotation = Settings {
+            allow_rotation: false,
+            ..Settings::default()
+        };
+        catalog.remnants = RemnantStock::from_table(
+            "残材番号,材質,板厚,幅,高さ,枚数\nR-0001,KW90,0.5,810,700,1\n",
+        )
+        .unwrap()
+        .0;
+        let (solution, output) = run(order, "切断計画 P", &no_rotation, &catalog).unwrap();
+        assert_eq!(output.remnant_sheets, 1);
+        assert!(output.body.contains("ほかに残材 1枚"));
+        assert_eq!(output.sheets, solution.total_sheets);
+        assert!(report::text_summary(&solution).contains(" + 残材 1枚 / "));
+        assert!(output.body.contains("残材 KW90 0.5X810X700"));
+        assert!(output.body.contains("残材を先に使う"));
+
+        let preview = carry_over_preview(&solution);
+        assert_eq!(preview.used.len(), 1);
+        assert_eq!(
+            (preview.used[0].id.as_str(), preview.used[0].count),
+            ("R-0001", 1)
+        );
+        assert!(!preview.groups.is_empty());
+        assert!(preview
+            .groups
+            .iter()
+            .all(|g| g.count > 0 && g.material == "KW90"));
+
+        let off = Settings {
+            remnants: RemnantUse::Off,
+            ..no_rotation
+        };
+        let (solution, output) = run(order, "切断計画 P", &off, &catalog).unwrap();
+        assert_eq!(output.remnant_sheets, 0);
+        assert!(carry_over_preview(&solution).used.is_empty());
+        assert_eq!(
+            remnant_uses().iter().map(|c| c.key).collect::<Vec<_>>(),
+            ["first", "compare", "off"]
+        );
+
+        let csv = remnant_csv(&catalog.remnants);
+        assert!(csv.starts_with("\u{FEFF}使用,残材番号,材質"));
+        assert_eq!(RemnantStock::from_table(&csv).unwrap().0, catalog.remnants);
     }
 
     #[test]

@@ -104,6 +104,11 @@ pub struct StockSheet {
     /// Unticked rows of the material table stay registered but are not cut from.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// A leftover from an earlier plan (残材) rather than a sheet size to buy.
+    /// `code` is then the remnant's number and `availability` how many pieces
+    /// of it are on hand.
+    #[serde(default)]
+    pub remnant: bool,
 }
 
 fn default_availability() -> u32 {
@@ -115,10 +120,12 @@ impl StockSheet {
         self.width * self.height
     }
 
-    /// Label in the shop's notation, e.g. `KW90 0.5X968X2062`.
+    /// Label in the shop's notation, e.g. `KW90 0.5X968X2062`. Remnants are
+    /// marked: `残材 KW90 0.5X500X800`.
     pub fn label(&self) -> String {
         format!(
-            "{} {}X{}X{}",
+            "{}{} {}X{}X{}",
+            if self.remnant { "残材 " } else { "" },
             self.material,
             fmt_mm(self.thickness),
             fmt_mm(self.width),
@@ -215,6 +222,48 @@ impl StockChoice {
     }
 }
 
+/// How remnants in stock (残材) take part in a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemnantUse {
+    /// A remnant that takes at least one piece is cut before any new sheet.
+    #[default]
+    First,
+    /// Remnants and new sheets are compared by the same rule
+    /// ([`StockChoice`]).
+    Compare,
+    /// Remnants are left alone.
+    Off,
+}
+
+impl RemnantUse {
+    pub const ALL: [RemnantUse; 3] = [RemnantUse::First, RemnantUse::Compare, RemnantUse::Off];
+
+    /// Name used in settings files and on the command line.
+    pub fn key(self) -> &'static str {
+        match self {
+            RemnantUse::First => "first",
+            RemnantUse::Compare => "compare",
+            RemnantUse::Off => "off",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<RemnantUse> {
+        RemnantUse::ALL
+            .into_iter()
+            .find(|c| c.key().eq_ignore_ascii_case(key.trim()))
+    }
+
+    /// Name shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            RemnantUse::First => "残材を先に使う",
+            RemnantUse::Compare => "鋼板と同じ基準で選ぶ",
+            RemnantUse::Off => "残材を使わない",
+        }
+    }
+}
+
 /// Optimizer settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -231,6 +280,8 @@ pub struct Settings {
     pub algorithm: Algorithm,
     #[serde(default)]
     pub stock_choice: StockChoice,
+    #[serde(default)]
+    pub remnants: RemnantUse,
 }
 
 impl Default for Settings {
@@ -242,6 +293,7 @@ impl Default for Settings {
             default_sheet: Some(STANDARD_SHEET),
             algorithm: Algorithm::Auto,
             stock_choice: StockChoice::Yield,
+            remnants: RemnantUse::First,
         }
     }
 }
@@ -365,6 +417,17 @@ pub struct Solution {
     pub efficiency: f64,
     pub total_cost: f64,
     pub warnings: Vec<String>,
+}
+
+impl Solution {
+    /// Sheets of the plan that are remnants from stock, not new sheets.
+    pub fn remnant_sheets(&self) -> usize {
+        self.materials
+            .iter()
+            .flat_map(|m| &m.sheets)
+            .filter(|s| s.stock.remnant)
+            .count()
+    }
 }
 
 /// Format a millimetre value without a trailing `.0`.
