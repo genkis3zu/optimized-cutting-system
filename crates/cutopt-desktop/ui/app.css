@@ -233,6 +233,24 @@ code { background: var(--card); border: 1px solid var(--line); border-radius: 4p
   width: min(520px, 92vw);
 }
 .app-dialog::backdrop { background: rgb(0 0 0 / 0.5); }
+.app-dialog.app-wide { width: min(860px, 94vw); }
+.app-confirm-list { max-height: 46vh; overflow: auto; }
+.app-confirm-list th { position: sticky; top: 0; background: var(--card); }
+.app-inline { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.app-inline input[type="number"] { width: 84px; }
+
+/* Confirming a plan, above the result */
+.app-planbar { margin-bottom: 18px; }
+.app-planbar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#plan-confirmed { background: color-mix(in srgb, var(--accent) 10%, transparent); border: 1px solid var(--accent); border-radius: 10px; padding: 10px 14px; }
+#plan-confirmed-text { flex: 1; min-width: 240px; }
+#pane-remnants { display: flex; flex-direction: column; }
+#pane-remnants > .app-hint { margin-top: 10px; }
+.app-grid input[type="text"].app-long { min-width: 180px; }
+#rem-table input[data-key="id"] { min-width: 96px; }
+#rem-table input[data-key="material"] { min-width: 120px; }
+#rem-table input[data-key="registered_on"] { min-width: 112px; }
+#rem-table td.n input { min-width: 64px; }
 .app-dialog h3 { margin: 0 0 10px; font-size: 16px; }
 
 /* Result tab: the report markup brings its own styles; these add the zoom. */
@@ -275,7 +293,7 @@ code { background: var(--card); border: 1px solid var(--line); border-radius: 4p
 /* Printing gives the report only. */
 @media print {
   html, body { height: auto; display: block; background: #fff; }
-  .app-bar, .app-side, .app-tabs, #pane-input, #pane-materials, #pane-aliases, .app-compare, .app-toast, .app-zoom, .app-dialog { display: none !important; }
+  .app-bar, .app-side, .app-tabs, #pane-input, #pane-materials, #pane-remnants, #pane-aliases, .app-planbar, .app-compare, .app-toast, .app-zoom, .app-dialog { display: none !important; }
   .app-body, .app-main { display: block; }
   .app-pane { overflow: visible; padding: 0; }
 }

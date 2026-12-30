@@ -326,6 +326,7 @@ impl Inventory {
                     cost,
                     availability,
                     enabled: parse_bool(cell(enabled)).unwrap_or(true),
+                    remnant: false,
                 })
             })();
             match parsed {

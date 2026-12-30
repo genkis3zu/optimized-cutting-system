@@ -29,6 +29,10 @@
           <select id="set-stock-choice" title="歩留まり優先: 端材が最も少ない鋼板を選ぶ（短い鋼板を多く使うことがあります）。枚数優先: 最も多く取れる鋼板を選ぶ（使用枚数と切断回数を抑えます）。"></select>
         </label>
         <label class="app-field">
+          <span>残材の使い方</span>
+          <select id="set-remnants" title="残材を先に使う: パネルが1枚でも取れる残材があれば、新しい鋼板より先に使います。鋼板と同じ基準で選ぶ: 残材も鋼板と同じ選び方で比べます。残材を使わない: 残材在庫には手を付けません。"></select>
+        </label>
+        <label class="app-field">
           <span>切断代 (mm)</span>
           <input type="number" id="set-kerf" min="0" step="0.5" inputmode="decimal">
         </label>
@@ -81,6 +85,7 @@
       <nav class="app-tabs">
         <button type="button" class="app-tab" data-tab="input" aria-selected="true">入力<span id="tab-input-count"></span></button>
         <button type="button" class="app-tab" data-tab="materials" aria-selected="false">材料<span id="tab-materials-count"></span></button>
+        <button type="button" class="app-tab" data-tab="remnants" aria-selected="false">残材<span id="tab-remnants-count"></span></button>
         <button type="button" class="app-tab" data-tab="aliases" aria-selected="false">色と材質<span id="tab-aliases-count"></span></button>
         <button type="button" class="app-tab" data-tab="result" aria-selected="false" disabled>結果<span id="tab-result-count"></span></button>
         <div class="app-tab-actions" id="result-actions" hidden>
@@ -176,6 +181,39 @@
         <p class="app-hint">セルを直接編集できます。Excelでコピーした範囲は、貼り付けたいセルを選んで Ctrl+V でまとめて入ります。「使用」を外した鋼板は登録したまま、板取りには使いません。在庫数が空欄の行は枚数の上限なしです。変更は自動で保存されます (保存先はこのPC。マスタのフォルダを指定しているときはそのフォルダの <code>material_inventory.json</code>)。</p>
       </section>
 
+      <section class="app-pane" id="pane-remnants" hidden>
+        <div class="app-toolbar">
+          <span id="rem-summary"></span>
+          <span class="app-spacer"></span>
+          <span id="rem-status" class="app-muted"></span>
+          <button type="button" id="rem-undo" disabled>元に戻す</button>
+          <button type="button" id="rem-add">行を追加</button>
+          <button type="button" id="rem-export">CSVで保存</button>
+        </div>
+        <div class="app-tablewrap app-gridwrap">
+          <table class="app-table app-sortable app-grid" id="rem-table">
+            <thead>
+              <tr>
+                <th data-sort="enabled">使用</th>
+                <th data-sort="id">残材番号</th>
+                <th data-sort="material">材質</th>
+                <th class="n" data-sort="thickness">板厚</th>
+                <th class="n" data-sort="width">幅</th>
+                <th class="n" data-sort="height">高さ</th>
+                <th class="n" data-sort="area">面積 (m²)</th>
+                <th class="n" data-sort="quantity">枚数</th>
+                <th data-sort="registered_on">登録日</th>
+                <th data-sort="source">由来</th>
+                <th data-sort="note">メモ</th>
+                <th aria-label="削除"></th>
+              </tr>
+            </thead>
+            <tbody id="rem-rows"></tbody>
+          </table>
+        </div>
+        <p class="app-hint">前の計画で残った端材の在庫です。結果タブの「確定して残材を登録」で、使った残材が引かれ、残った端材が登録されます。ここで直接編集・追加もできます。「残材の使い方」の設定に従い、次の計画で鋼板より先に使われます。幅と高さは元の鋼板の向きのままです。変更は自動で保存されます。</p>
+      </section>
+
       <section class="app-pane" id="pane-aliases" hidden>
         <div class="app-toolbar">
           <span id="alias-summary"></span>
@@ -202,6 +240,18 @@
       </section>
 
       <section class="app-pane" id="pane-result" hidden>
+        <div id="plan-bar" class="app-planbar" hidden>
+          <div id="plan-open">
+            <button type="button" id="btn-confirm" class="app-primary">確定して残材を登録</button>
+            <span class="app-muted">この計画で切ると決めたら押します。使った残材を在庫から引き、残った端材を残材在庫に登録します。</span>
+          </div>
+          <div id="plan-confirmed" hidden>
+            <strong>確定済み</strong>
+            <span id="plan-confirmed-text"></span>
+            <button type="button" id="btn-show-remnants">残材を見る</button>
+            <button type="button" id="btn-unconfirm">確定を取り消す</button>
+          </div>
+        </div>
         <div id="compare" class="app-compare" hidden></div>
         <div id="result"></div>
       </section>
@@ -221,6 +271,34 @@
       <button type="button" id="import-replace" class="app-primary">置き換える</button>
       <button type="button" id="import-append">末尾に追加する</button>
       <button type="button" id="import-cancel">やめる</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="app-dialog app-wide">
+    <h3>この計画を確定して、残材在庫に反映します</h3>
+    <p id="confirm-used"></p>
+    <div class="app-toolbar">
+      <label class="app-inline">短辺 <input type="number" id="confirm-min" min="0" step="10" inputmode="decimal"> mm 以上を登録する</label>
+      <button type="button" id="confirm-all">すべて選ぶ</button>
+      <button type="button" id="confirm-none">すべて外す</button>
+      <span class="app-spacer"></span>
+      <span id="confirm-count" class="app-muted"></span>
+    </div>
+    <div class="app-tablewrap app-confirm-list">
+      <table class="app-table">
+        <thead>
+          <tr>
+            <th>登録</th><th>材質</th><th class="n">板厚</th><th class="n">幅</th><th class="n">高さ</th>
+            <th class="n">枚数</th><th class="n">面積 (m²)</th><th>残った鋼板</th>
+          </tr>
+        </thead>
+        <tbody id="confirm-rows"></tbody>
+      </table>
+    </div>
+    <p class="app-hint">チェックした端材が残材在庫に入ります。確定のあとでも「確定を取り消す」で元に戻せます。</p>
+    <div class="app-row">
+      <button type="button" id="confirm-ok" class="app-primary">確定する</button>
+      <button type="button" id="confirm-cancel">やめる</button>
     </div>
   </dialog>
 

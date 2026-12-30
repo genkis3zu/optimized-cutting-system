@@ -16,18 +16,22 @@ pub mod guillotine;
 pub mod model;
 pub mod optimize;
 pub mod parse;
+pub mod remnant;
 pub mod report;
 pub mod text;
 
 pub use catalog::{Inventory, MaterialMap, PiCode, PiTable};
 pub use model::{
-    Algorithm, Cut, CutDirection, MaterialResult, Offcut, Panel, Placement, Settings, SheetLayout,
-    Solution, StockChoice, StockSheet, Unplaced,
+    Algorithm, Cut, CutDirection, MaterialResult, Offcut, Panel, Placement, RemnantUse, Settings,
+    SheetLayout, Solution, StockChoice, StockSheet, Unplaced,
 };
 pub use optimize::{
     compare_algorithms, material_blocks, optimize, AlgorithmSummary, BlockNeed, Catalog,
 };
 pub use parse::{parse_panels, ParseOutput};
+pub use remnant::{
+    offcut_groups, used_remnants, CarryOver, OffcutGroup, Remnant, RemnantStock, UsedRemnant,
+};
 
 /// Parse a panel list and optimize it. Messages about skipped input rows are
 /// put in front of the optimizer's warnings.

@@ -4,6 +4,7 @@ const { invoke } = window.__TAURI__.core;
 
 const SETTINGS_KEY = "cutopt.settings";
 const MASTER_KEY = "cutopt.masterFolder";
+const MIN_REMNANT_KEY = "cutopt.minRemnant";
 const DEFAULT_SETTINGS = {
   kerf: 3,
   edge_margin: 0,
@@ -11,6 +12,7 @@ const DEFAULT_SETTINGS = {
   default_sheet: [1500, 3100],
   algorithm: "auto",
   stock_choice: "yield",
+  remnants: "first",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -39,6 +41,16 @@ const state = {
     rows: [], // { _id, alias, material }
     nextId: 1,
   },
+  remnants: {
+    rows: [], // { _id, enabled, id, material, thickness, width, height, quantity, registered_on, source, note }
+    nextId: 1,
+    sort: null, // { key, dir }
+    history: [],
+  },
+  // Set while the shown result has been applied to the remnant stock:
+  // { text, snapshot } where snapshot is the stock before, or null once it
+  // has been edited since and the confirmation can no longer be taken back.
+  confirmed: null,
 };
 
 function loadSettings() {
@@ -153,6 +165,7 @@ function showSettings() {
   if (s.default_sheet) state.defaultSize = s.default_sheet;
   $("set-algorithm").value = s.algorithm;
   $("set-stock-choice").value = s.stock_choice;
+  $("set-remnants").value = s.remnants;
   $("set-kerf").value = s.kerf;
   $("set-margin").value = s.edge_margin;
   $("set-rotation").checked = s.allow_rotation;
@@ -188,6 +201,7 @@ function readSettings() {
     default_sheet: useDefault ? [width, height] : null,
     algorithm: $("set-algorithm").value || "auto",
     stock_choice: $("set-stock-choice").value || "yield",
+    remnants: $("set-remnants").value || "first",
   };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
   return true;
@@ -199,7 +213,13 @@ function onSettingsChanged() {
   updateRunButton(valid);
   clearTimeout(settingsTimer);
   // The run takes a fraction of a second, so a shown result follows the settings.
-  if (valid && state.hasResult) settingsTimer = setTimeout(run, 350);
+  if (valid) settingsTimer = setTimeout(rerun, 350);
+}
+
+/** Recompute a shown result after something it depends on changed. A
+ *  confirmed plan is a record of what was cut and stays as it is. */
+function rerun() {
+  if (state.hasResult && !state.confirmed) run();
 }
 
 // ---------- master ----------
@@ -244,6 +264,7 @@ function showMaster(info) {
     folder: "フォルダの対応表を使用中",
   }[info.mapping_source];
   $("tab-aliases-count").textContent = `${info.aliases}件`;
+  $("tab-remnants-count").textContent = `${info.remnant_pieces}枚`;
 }
 
 async function refreshMaster() {
@@ -258,8 +279,9 @@ async function setMasterFolder(folder) {
   await refreshMaster();
   await loadMaterials();
   await loadAliases();
+  await loadRemnants();
   await refreshBlocks();
-  if (state.hasResult) run();
+  rerun();
 }
 
 // ---------- materials table ----------
@@ -392,7 +414,7 @@ function renderNeeds() {
       type: "button",
       class: `app-need${short ? " app-short" : ""}`,
       title: short ? "使用できる鋼板が材料表にありません" : "この材質で絞り込む",
-    }, `${b.material} t${b.thickness} ・ ${b.pieces}個 ・ ${short ? "鋼板なし" : `${b.stock_sizes}サイズ`}`);
+    }, `${b.material} t${b.thickness} ・ ${b.pieces}個 ・ ${short ? "鋼板なし" : `${b.stock_sizes}サイズ`}${b.remnant_pieces > 0 ? ` ・ 残材 ${b.remnant_pieces}枚` : ""}`);
     chip.setAttribute("aria-pressed", String(active));
     chip.addEventListener("click", () => {
       const options = [...$("mat-filter").options].map((o) => o.value);
@@ -450,7 +472,7 @@ async function saveMaterials() {
   showMaster(saved.info);
   if (blocksChanged) renderMaterials();
   await refreshBlocks();
-  if (state.hasResult) run();
+  rerun();
 }
 
 function findRow(id) {
@@ -461,8 +483,15 @@ function findRow(id) {
 function parseCell(column, text) {
   const trimmed = text.trim();
   if (column.type === "text") {
-    if (column.key === "material" && trimmed === "") return { error: "材質を入力してください" };
+    if ((column.key === "material" || column.required) && trimmed === "") {
+      return { error: `${column.name || "材質"}を入力してください` };
+    }
     return { value: trimmed };
+  }
+  if (column.type === "count") {
+    const value = parseNumber(trimmed);
+    if (!Number.isInteger(value) || value < 0) return { error: `${column.name}は 0 以上の整数で入力してください` };
+    return { value };
   }
   if (column.type === "int") {
     if (trimmed === "") return { value: null };
@@ -674,7 +703,7 @@ async function resetMaterials() {
   showMaster(saved.info);
   renderMaterials();
   await refreshBlocks();
-  if (state.hasResult) run();
+  rerun();
   toast("内蔵の材料表に戻しました。「元に戻す」で編集内容を復元できます。");
 }
 
@@ -771,7 +800,7 @@ async function saveAliases() {
   // The names decide which stock sizes serve which panels.
   await loadMaterials();
   await refreshBlocks();
-  if (state.hasResult) run();
+  rerun();
 }
 
 function onAliasChange(event) {
@@ -793,8 +822,349 @@ async function resetAliases() {
   showMaster(saved.info);
   await loadMaterials();
   await refreshBlocks();
-  if (state.hasResult) run();
+  rerun();
   toast("内蔵の対応表に戻しました。");
+}
+
+// ---------- remnant stock ----------
+
+const REM_COLUMNS = [
+  { key: "enabled", type: "check" },
+  { key: "id", type: "text", name: "残材番号", required: true },
+  { key: "material", type: "text", name: "材質" },
+  { key: "thickness", type: "number", name: "板厚", positive: true },
+  { key: "width", type: "number", name: "幅", positive: true },
+  { key: "height", type: "number", name: "高さ", positive: true },
+  { key: "area", type: "computed" },
+  { key: "quantity", type: "count", name: "枚数" },
+  { key: "registered_on", type: "text", name: "登録日" },
+  { key: "source", type: "text", name: "由来", long: true },
+  { key: "note", type: "text", name: "メモ", long: true },
+];
+
+const withoutId = (rows) => rows.map(({ _id, ...row }) => row);
+
+/** Today's date on this PC as YYYY-MM-DD. */
+function localDate() {
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+function setRemnantRows(rows) {
+  const r = state.remnants;
+  r.rows = rows.map((row) => ({ ...row, _id: r.nextId++ }));
+}
+
+async function loadRemnants() {
+  const rows = await call("remnant_rows", { folder: state.masterFolder });
+  if (!rows) return;
+  setRemnantRows(rows);
+  state.remnants.history = [];
+  renderRemnants();
+}
+
+function remnantValue(row, key) {
+  if (key === "area") return areaOf(row);
+  if (key === "enabled") return row.enabled ? 0 : 1;
+  return row[key];
+}
+
+function remnantRowElement(row) {
+  const tr = el("tr", { dataset: { id: String(row._id) }, class: row.enabled ? "" : "app-off" });
+  for (const column of REM_COLUMNS) {
+    if (column.type === "check") {
+      tr.append(el("td", { class: "app-center" },
+        el("input", { type: "checkbox", checked: row.enabled, dataset: { key: "enabled" }, ariaLabel: "使用する" })));
+    } else if (column.type === "computed") {
+      tr.append(el("td", { class: "n app-readonly", dataset: { key: column.key } }, matText(row, column.key)));
+    } else {
+      const numeric = column.type !== "text";
+      tr.append(el("td", { class: numeric ? "n" : "" },
+        el("input", {
+          type: "text",
+          class: column.long ? "app-long" : "",
+          value: matText(row, column.key),
+          dataset: { key: column.key },
+          inputMode: numeric ? "decimal" : "text",
+          spellcheck: false,
+          ariaLabel: column.name,
+        })));
+    }
+  }
+  tr.append(el("td", { class: "app-center" },
+    el("button", { type: "button", class: "app-delete", title: "この行を削除", ariaLabel: "この行を削除" }, "×")));
+  return tr;
+}
+
+function renderRemnants() {
+  const r = state.remnants;
+  const body = $("rem-rows");
+  if (r.rows.length === 0) {
+    body.replaceChildren(el("tr", {}, el("td", { colSpan: REM_COLUMNS.length + 1, class: "app-empty" },
+      "残材はまだありません。結果タブの「確定して残材を登録」で端材が入ります。「行を追加」で手入力もできます。")));
+  } else {
+    body.replaceChildren(...sortedBy(r.rows, r.sort, remnantValue).map(remnantRowElement));
+  }
+  showSort($("rem-table"), r.sort);
+  showRemnantSummary();
+  $("rem-undo").disabled = r.history.length === 0;
+}
+
+function showRemnantSummary() {
+  const rows = state.remnants.rows;
+  const pieces = rows.filter((r) => r.enabled).reduce((sum, r) => sum + r.quantity, 0);
+  const area = rows.filter((r) => r.enabled).reduce((sum, r) => sum + areaOf(r) * r.quantity, 0);
+  $("rem-summary").textContent = `${rows.length}件 ・ 使用できる残材 ${pieces}枚 (${area.toFixed(2)} m²)`;
+}
+
+function pushRemnantHistory() {
+  const r = state.remnants;
+  r.history.push(JSON.stringify(r.rows));
+  if (r.history.length > 30) r.history.shift();
+  $("rem-undo").disabled = false;
+}
+
+let remnantTimer = null;
+let remnantSeq = 0;
+function saveRemnantsSoon() {
+  clearTimeout(remnantTimer);
+  $("rem-status").textContent = "保存中…";
+  remnantTimer = setTimeout(saveRemnants, 300);
+}
+
+async function saveRemnants() {
+  clearTimeout(remnantTimer);
+  const seq = ++remnantSeq;
+  const rows = withoutId(state.remnants.rows);
+  // A row still being typed is kept on screen and saved once it has a material.
+  if (rows.some((row) => row.material.trim() === "")) {
+    $("rem-status").textContent = "材質を入力すると保存されます";
+    return;
+  }
+  const saved = await call("save_remnants", { folder: state.masterFolder, rows });
+  if (seq !== remnantSeq) return;
+  if (!saved) {
+    $("rem-status").textContent = "保存できませんでした";
+    return;
+  }
+  $("rem-status").textContent = "保存しました";
+  showMaster(saved.info);
+  // The stock no longer matches what the confirmation left, so it cannot be
+  // put back by taking the confirmation back.
+  if (state.confirmed && state.confirmed.snapshot) {
+    state.confirmed.snapshot = null;
+    showPlanBar();
+  }
+  await refreshBlocks();
+  rerun();
+}
+
+function onRemnantChange(event) {
+  const input = event.target;
+  const tr = input.closest("tr");
+  const row = tr && state.remnants.rows.find((r) => r._id === Number(tr.dataset.id));
+  if (!row) return;
+  const key = input.dataset.key;
+  if (key === "enabled") {
+    pushRemnantHistory();
+    row.enabled = input.checked;
+  } else {
+    const column = REM_COLUMNS.find((c) => c.key === key);
+    const parsed = parseCell(column, input.value);
+    if (parsed.error) {
+      toast(parsed.error, true);
+      input.value = matText(row, key);
+      return;
+    }
+    if (parsed.value === row[key]) {
+      input.value = matText(row, key);
+      return;
+    }
+    pushRemnantHistory();
+    row[key] = parsed.value;
+    input.value = matText(row, key);
+  }
+  tr.classList.toggle("app-off", !row.enabled);
+  tr.querySelector("[data-key='area']").textContent = matText(row, "area");
+  showRemnantSummary();
+  saveRemnantsSoon();
+}
+
+function onGridKeydown(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.dataset.key) return;
+  const tr = input.closest("tr");
+  if (event.key === "Enter" || event.key === "ArrowDown") {
+    event.preventDefault();
+    focusCell(tr.nextElementSibling, input.dataset.key);
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    focusCell(tr.previousElementSibling, input.dataset.key);
+  }
+}
+
+/** The next free number of the form R-0001. */
+function nextRemnantNumber() {
+  const highest = state.remnants.rows
+    .map((r) => /^R-(\d+)$/.exec(r.id))
+    .reduce((max, m) => (m ? Math.max(max, Number(m[1])) : max), 0);
+  return `R-${String(highest + 1).padStart(4, "0")}`;
+}
+
+function addRemnantRow() {
+  const r = state.remnants;
+  const last = r.rows[r.rows.length - 1];
+  pushRemnantHistory();
+  const row = {
+    _id: r.nextId++,
+    enabled: true,
+    id: nextRemnantNumber(),
+    material: last ? last.material : "",
+    thickness: last ? last.thickness : 0.5,
+    width: 500,
+    height: 500,
+    quantity: 1,
+    registered_on: localDate(),
+    source: "手入力",
+    note: "",
+  };
+  r.rows.push(row);
+  r.sort = null;
+  renderRemnants();
+  const tr = $("rem-rows").querySelector(`tr[data-id='${row._id}']`);
+  if (tr) {
+    tr.scrollIntoView({ block: "center" });
+    focusCell(tr, row.material ? "width" : "material");
+  }
+  saveRemnantsSoon();
+}
+
+function undoRemnants() {
+  const r = state.remnants;
+  const previous = r.history.pop();
+  if (!previous) return;
+  r.rows = JSON.parse(previous);
+  renderRemnants();
+  saveRemnantsSoon();
+}
+
+async function exportRemnants() {
+  const path = await call("export_remnants", { rows: withoutId(state.remnants.rows) });
+  if (path) toast(`保存しました: ${path}`);
+}
+
+// ---------- confirming a plan ----------
+
+/** The bar above the result: the confirm button, or what the confirmation did. */
+function showPlanBar() {
+  $("plan-bar").hidden = !state.hasResult;
+  $("plan-open").hidden = Boolean(state.confirmed);
+  $("plan-confirmed").hidden = !state.confirmed;
+  if (!state.confirmed) return;
+  $("plan-confirmed-text").textContent = state.confirmed.text;
+  $("btn-unconfirm").hidden = !state.confirmed.snapshot;
+}
+
+function minRemnant() {
+  const saved = Number(localStorage.getItem(MIN_REMNANT_KEY));
+  return Number.isFinite(saved) && saved >= 0 && localStorage.getItem(MIN_REMNANT_KEY) !== null ? saved : 100;
+}
+
+function showConfirmCount() {
+  const boxes = [...$("confirm-rows").querySelectorAll("input[type=checkbox]")];
+  const picked = boxes.filter((b) => b.checked);
+  const pieces = picked.reduce((sum, b) => sum + Number(b.dataset.count), 0);
+  $("confirm-count").textContent = `${boxes.length}種類中 ${picked.length}種類 ・ ${pieces}枚を登録`;
+}
+
+/** Tick the leftovers whose short side reaches the limit in the dialog. */
+function tickByMinimum() {
+  const limit = parseNumber($("confirm-min").value);
+  if (Number.isNaN(limit) || limit < 0) return;
+  localStorage.setItem(MIN_REMNANT_KEY, String(limit));
+  for (const box of $("confirm-rows").querySelectorAll("input[type=checkbox]")) {
+    box.checked = Number(box.dataset.short) >= limit;
+  }
+  showConfirmCount();
+}
+
+async function openConfirmDialog() {
+  const preview = await call("carry_over_preview");
+  if (!preview) return;
+  const used = preview.used.reduce((sum, u) => sum + u.count, 0);
+  $("confirm-used").textContent = used === 0
+    ? "この計画は残材を使っていません。在庫から引く残材はありません。"
+    : `在庫から引く残材: ${preview.used.map((u) => `${u.id} × ${u.count}`).join("、")} (計 ${used}枚)`;
+  $("confirm-min").value = minRemnant();
+  const rows = preview.groups.map((g, i) => el("tr", {},
+    el("td", { class: "app-center" }, el("input", {
+      type: "checkbox",
+      ariaLabel: "残材在庫に登録する",
+      dataset: { index: String(i), count: String(g.count), short: String(Math.min(g.width, g.height)) },
+    })),
+    cell(g.material),
+    cell(String(g.thickness), "n"),
+    cell(String(g.width), "n"),
+    cell(String(g.height), "n"),
+    cell(String(g.count), "n"),
+    cell(((g.width * g.height * g.count) / 1e6).toFixed(3), "n"),
+    cell(g.from)));
+  $("confirm-rows").replaceChildren(...(rows.length > 0 ? rows : [
+    el("tr", {}, el("td", { colSpan: 8, class: "app-empty" }, "この計画で残る端材 (各辺 50mm 以上) はありません。")),
+  ]));
+  tickByMinimum();
+
+  const dialog = $("confirm-dialog");
+  $("confirm-cancel").onclick = () => dialog.close();
+  $("confirm-ok").onclick = async () => {
+    const keep = [...$("confirm-rows").querySelectorAll("input[type=checkbox]")]
+      .filter((b) => b.checked)
+      .map((b) => preview.groups[Number(b.dataset.index)]);
+    dialog.close();
+    await confirmPlan(keep);
+  };
+  dialog.showModal();
+}
+
+async function confirmPlan(keep) {
+  // What the stock holds right now, to be able to take the confirmation back.
+  const before = await call("remnant_rows", { folder: state.masterFolder });
+  if (!before) return;
+  clearTimeout(remnantTimer);
+  remnantSeq += 1;
+  const result = await call("confirm_plan", { folder: state.masterFolder, keep, date: localDate() });
+  if (!result) return;
+  const { done } = result;
+  state.confirmed = {
+    text: `${localDate()} に確定しました。残材 ${done.used}枚を在庫から引き、${done.added}枚を登録しました。設定や材料表を変えても、この結果は再計算されません。`,
+    snapshot: before,
+  };
+  setRemnantRows(result.rows);
+  state.remnants.history = [];
+  renderRemnants();
+  showMaster(result.info);
+  showPlanBar();
+  await refreshBlocks();
+  if (done.problems.length > 0) {
+    toast(`確定しましたが、在庫と合わない点がありました: ${done.problems.join(" / ")}`, true);
+  } else {
+    toast(`確定しました。残材在庫は ${result.info.remnant_pieces}枚です。`);
+  }
+}
+
+async function cancelConfirmation() {
+  if (!state.confirmed || !state.confirmed.snapshot) return;
+  const saved = await call("cancel_confirmation", { folder: state.masterFolder, rows: state.confirmed.snapshot });
+  if (!saved) return;
+  state.confirmed = null;
+  setRemnantRows(saved.rows);
+  state.remnants.history = [];
+  renderRemnants();
+  showMaster(saved.info);
+  showPlanBar();
+  await refreshBlocks();
+  toast("確定を取り消し、残材在庫を元に戻しました。");
 }
 
 // ---------- input ----------
@@ -810,6 +1180,7 @@ function selectTab(name) {
   $("pane-input").hidden = name !== "input";
   $("pane-materials").hidden = name !== "materials";
   $("pane-aliases").hidden = name !== "aliases";
+  $("pane-remnants").hidden = name !== "remnants";
   $("pane-result").hidden = name !== "result";
   $("result-actions").hidden = name !== "result";
 }
@@ -819,6 +1190,8 @@ function clearResult() {
   state.runSeq += 1;
   $("result").replaceChildren();
   $("compare").hidden = true;
+  state.confirmed = null;
+  showPlanBar();
   $("tab-result-count").textContent = "";
   document.querySelector('.app-tab[data-tab="result"]').disabled = true;
 }
@@ -934,10 +1307,15 @@ async function run() {
   renderComparison(output.comparison);
   const firstRun = !state.hasResult;
   state.hasResult = true;
+  // A new plan has not been applied to the remnant stock yet.
+  state.confirmed = null;
+  showPlanBar();
   document.querySelector('.app-tab[data-tab="result"]').disabled = false;
-  $("tab-result-count").textContent = `${output.sheets}枚 ・ ${pct(output.efficiency)}`;
+  $("tab-result-count").textContent = output.remnant_sheets > 0
+    ? `${output.sheets - output.remnant_sheets}枚 + 残材${output.remnant_sheets}枚 ・ ${pct(output.efficiency)}`
+    : `${output.sheets}枚 ・ ${pct(output.efficiency)}`;
   // A rerun caused by editing the material or colour table leaves the user on that tab.
-  const editingMaster = !$("pane-materials").hidden || !$("pane-aliases").hidden;
+  const editingMaster = !$("pane-materials").hidden || !$("pane-aliases").hidden || !$("pane-remnants").hidden;
   if (firstRun || !editingMaster) selectTab("result");
   // A message about an earlier run no longer applies.
   hideToast();
@@ -990,7 +1368,7 @@ function wire() {
     if (await setInput({ name: "貼り付け入力", text })) $("paste-box").open = false;
   });
 
-  for (const id of ["set-algorithm", "set-stock-choice", "set-kerf", "set-margin", "set-rotation", "set-default-on", "set-default-w", "set-default-h"]) {
+  for (const id of ["set-remnants", "set-algorithm", "set-stock-choice", "set-kerf", "set-margin", "set-rotation", "set-default-on", "set-default-w", "set-default-h"]) {
     $(id).addEventListener("input", onSettingsChanged);
   }
 
@@ -1086,6 +1464,42 @@ function wire() {
   });
   $("alias-reset").addEventListener("click", resetAliases);
 
+  // Remnant stock
+  const remRows = $("rem-rows");
+  remRows.addEventListener("change", onRemnantChange);
+  remRows.addEventListener("keydown", onGridKeydown);
+  remRows.addEventListener("click", (event) => {
+    const button = event.target.closest(".app-delete");
+    if (!button) return;
+    const id = Number(button.closest("tr").dataset.id);
+    pushRemnantHistory();
+    state.remnants.rows = state.remnants.rows.filter((r) => r._id !== id);
+    renderRemnants();
+    saveRemnantsSoon();
+  });
+  $("rem-table").querySelector("thead").addEventListener("click", (event) => {
+    const th = event.target.closest("th[data-sort]");
+    if (!th) return;
+    state.remnants.sort = nextSort(state.remnants.sort, th.dataset.sort);
+    renderRemnants();
+  });
+  $("rem-add").addEventListener("click", addRemnantRow);
+  $("rem-undo").addEventListener("click", undoRemnants);
+  $("rem-export").addEventListener("click", exportRemnants);
+
+  // Confirming a plan
+  $("btn-confirm").addEventListener("click", openConfirmDialog);
+  $("btn-unconfirm").addEventListener("click", cancelConfirmation);
+  $("btn-show-remnants").addEventListener("click", () => selectTab("remnants"));
+  $("confirm-min").addEventListener("input", tickByMinimum);
+  $("confirm-rows").addEventListener("change", showConfirmCount);
+  for (const [id, checked] of [["confirm-all", true], ["confirm-none", false]]) {
+    $(id).addEventListener("click", () => {
+      for (const box of $("confirm-rows").querySelectorAll("input[type=checkbox]")) box.checked = checked;
+      showConfirmCount();
+    });
+  }
+
   $("compare").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-algorithm]");
     if (!button) return;
@@ -1139,11 +1553,15 @@ async function start() {
   const stockChoices = (await call("stock_choices")) || [];
   $("set-stock-choice").replaceChildren(...stockChoices.map((c) => el("option", { value: c.key }, c.label)));
   if (!stockChoices.some((c) => c.key === state.settings.stock_choice)) state.settings.stock_choice = "yield";
+  const remnantUses = (await call("remnant_uses")) || [];
+  $("set-remnants").replaceChildren(...remnantUses.map((c) => el("option", { value: c.key }, c.label)));
+  if (!remnantUses.some((c) => c.key === state.settings.remnants)) state.settings.remnants = "first";
   showSettings();
   wire();
   await refreshMaster();
   await loadMaterials();
   await loadAliases();
+  await loadRemnants();
   document.body.classList.remove("app-loading");
 }
 

@@ -5,7 +5,8 @@ use std::time::Instant;
 
 use clap::Parser;
 use cutopt_core::{
-    plan, report, Algorithm, Catalog, Inventory, MaterialMap, PiTable, Settings, StockChoice,
+    offcut_groups, plan, report, Algorithm, Catalog, Inventory, MaterialMap, PiTable, RemnantStock,
+    RemnantUse, Settings, StockChoice,
 };
 
 /// 鋼板切断最適化 (ギロチンカット)
@@ -50,6 +51,27 @@ struct Args {
     /// 鋼板サイズの選び方: yield (歩留まり優先) / pieces (枚数優先)
     #[arg(long, default_value = "yield")]
     stock_choice: String,
+
+    /// 残材在庫 (JSON、または見出しつきのCSV/TSV)
+    #[arg(long, value_name = "FILE")]
+    remnants: Option<PathBuf>,
+
+    /// 残材の使い方: first (残材を先に使う) / compare (鋼板と同じ基準で選ぶ) / off (使わない)
+    #[arg(long, default_value = "first")]
+    remnant_use: String,
+
+    /// この計画を確定した後の残材在庫 (JSON) の出力先。使った残材を引き、残った端材を登録する。
+    /// --remnants と同じファイルを指定すると在庫を更新できる
+    #[arg(long, value_name = "FILE")]
+    remnants_out: Option<PathBuf>,
+
+    /// 残材として登録する端材の短辺の下限 mm
+    #[arg(long, default_value_t = 100.0)]
+    min_remnant: f64,
+
+    /// 残材の登録日として記録する文字列 (例 2026-12-30)
+    #[arg(long, default_value = "")]
+    date: String,
 
     /// 在庫にない材質に使う鋼板サイズ (例 1500x3100)。none で未配置にする
     #[arg(long, default_value = "1500x3100", value_name = "WxH")]
@@ -125,9 +147,28 @@ fn master_file(
     })
 }
 
+/// A remnant stock file: the JSON the tools write, or a table with headers.
+fn read_remnants(text: &str) -> Result<RemnantStock, String> {
+    if text
+        .trim_start_matches('\u{FEFF}')
+        .trim_start()
+        .starts_with('[')
+    {
+        return RemnantStock::from_json(text);
+    }
+    let (stock, warnings) = RemnantStock::from_table(text)?;
+    for warning in warnings {
+        eprintln!("残材在庫: {warning}");
+    }
+    Ok(stock)
+}
+
 fn run(args: Args) -> Result<bool, String> {
     if args.kerf < 0.0 || args.margin < 0.0 {
         return Err("切断代と端部余白は 0 以上で指定してください".to_string());
+    }
+    if !(args.min_remnant.is_finite() && args.min_remnant >= 0.0) {
+        return Err("残材の短辺の下限は 0 以上で指定してください".to_string());
     }
     let settings = Settings {
         kerf: args.kerf,
@@ -146,6 +187,12 @@ fn run(args: Args) -> Result<bool, String> {
                 args.stock_choice
             )
         })?,
+        remnants: RemnantUse::parse(&args.remnant_use).ok_or_else(|| {
+            format!(
+                "残材の使い方 '{}' は first / compare / off のいずれかで指定してください",
+                args.remnant_use
+            )
+        })?,
     };
 
     let mut catalog = Catalog::default();
@@ -159,6 +206,10 @@ fn run(args: Args) -> Result<bool, String> {
         catalog.materials = MaterialMap::from_json(&read(&path)?)?;
     }
 
+    if let Some(path) = master_file(&args.remnants, &args.master, "remnants.json") {
+        catalog.remnants = read_remnants(&read(&path)?)?;
+    }
+
     let input = read(&args.input)?;
     let started = Instant::now();
     let solution = plan(&input, &catalog, &settings)?;
@@ -166,20 +217,46 @@ fn run(args: Args) -> Result<bool, String> {
 
     print!("{}", report::text_summary(&solution));
     println!(
-        "マスタ: PIコード {}件 / 鋼板サイズ {}件 ・ 計算時間 {:.0}ms",
+        "マスタ: PIコード {}件 / 鋼板サイズ {}件 / 残材 {}枚 ・ 計算時間 {:.0}ms",
         catalog.pi.len(),
         catalog.inventory.len(),
+        catalog.remnants.pieces(),
         elapsed.as_secs_f64() * 1000.0
     );
 
-    if let Some(path) = &args.html {
-        let title = format!(
-            "切断計画 {}",
-            args.input
-                .file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default()
+    let input_name = args
+        .input
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(path) = &args.remnants_out {
+        let keep: Vec<_> = offcut_groups(&solution)
+            .into_iter()
+            .filter(|g| g.short_side() >= args.min_remnant)
+            .collect();
+        let mut stock = catalog.remnants.clone();
+        let done = stock.carry_over(
+            &solution,
+            &keep,
+            &args.date,
+            &format!("切断計画 {input_name}"),
         );
+        write(path, &stock.to_json())?;
+        println!(
+            "残材在庫: 使用 {}枚を引き、{}枚を登録 (短辺 {}mm 以上) → 在庫 {}枚: {}",
+            done.used,
+            done.added,
+            args.min_remnant,
+            stock.pieces(),
+            path.display()
+        );
+        for problem in &done.problems {
+            println!("注意: {problem}");
+        }
+    }
+
+    if let Some(path) = &args.html {
+        let title = format!("切断計画 {input_name}");
         write(path, &report::html_report(&solution, &title))?;
         println!("HTMLレポート: {}", path.display());
     }

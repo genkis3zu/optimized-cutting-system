@@ -16,6 +16,7 @@ fn catalog() -> Catalog {
         pi: PiTable::from_json(PI).unwrap(),
         inventory: Inventory::from_json(INVENTORY).unwrap(),
         materials: MaterialMap::from_json(MAPPING).unwrap(),
+        ..Catalog::default()
     }
 }
 

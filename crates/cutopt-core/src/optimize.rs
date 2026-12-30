@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 use crate::catalog::{Inventory, MaterialMap, PiTable};
 use crate::guillotine::{FitRule, Orientation, Piece, Placed, SheetPacker, SplitRule, Strategy};
 use crate::model::{
-    fmt_mm, Algorithm, Cut, MaterialResult, Offcut, Panel, Placement, Settings, SheetLayout,
-    Solution, StockChoice, StockSheet, Unplaced, EPS, MIN_OFFCUT_SIZE,
+    fmt_mm, Algorithm, Cut, MaterialResult, Offcut, Panel, Placement, RemnantUse, Settings,
+    SheetLayout, Solution, StockChoice, StockSheet, Unplaced, EPS, MIN_OFFCUT_SIZE,
 };
+use crate::remnant::RemnantStock;
 
 /// Master data used by [`optimize`].
 #[derive(Debug, Clone, Default)]
@@ -20,6 +21,8 @@ pub struct Catalog {
     pub pi: PiTable,
     pub materials: MaterialMap,
     pub inventory: Inventory,
+    /// Leftovers of earlier plans on hand (残材在庫).
+    pub remnants: RemnantStock,
 }
 
 /// Name shown for panels whose material column is empty.
@@ -210,6 +213,9 @@ pub struct BlockNeed {
     pub pieces: u32,
     /// Stock sizes registered and ticked for this block.
     pub stock_sizes: usize,
+    /// Remnant pieces on hand for this block.
+    #[serde(default)]
+    pub remnant_pieces: u32,
 }
 
 /// The material blocks the panels fall into, in the order results list them.
@@ -226,11 +232,18 @@ pub fn material_blocks(panels: &[Panel], catalog: &Catalog) -> Vec<BlockNeed> {
                 .inventory
                 .stocks_for(&catalog.materials, &material, thickness)
                 .len();
+            let remnant_pieces = catalog
+                .remnants
+                .stocks_for(&catalog.materials, &material, thickness)
+                .iter()
+                .map(|s| s.availability)
+                .sum();
             BlockNeed {
                 material,
                 thickness,
                 pieces,
                 stock_sizes,
+                remnant_pieces,
             }
         })
         .collect()
@@ -312,8 +325,16 @@ fn optimize_block(
                 cost: 0.0,
                 availability: u32::MAX,
                 enabled: true,
+                remnant: false,
             });
         }
+    }
+    if settings.remnants != RemnantUse::Off {
+        stocks.extend(
+            catalog
+                .remnants
+                .stocks_for(&catalog.materials, material, thickness),
+        );
     }
 
     let margin = settings.edge_margin;
@@ -369,14 +390,20 @@ fn optimize_block(
         }
     }
     // Most pieces placed, then (when sheets are to be saved) fewest sheets,
-    // then least sheet area, then lowest cost.
+    // then least sheet area, then lowest cost. Where remnants go first, only
+    // new sheets count: a remnant put to use is material saved.
+    let counts = |s: &SheetLayout| settings.remnants != RemnantUse::First || !s.stock.remnant;
     let score = |c: &(Vec<SheetLayout>, Vec<Open>)| {
         let left: u32 = c.1.iter().map(|o| o.count).sum();
         let sheets = match settings.stock_choice {
-            StockChoice::Pieces => c.0.len(),
+            StockChoice::Pieces => c.0.iter().filter(|s| counts(s)).count(),
             StockChoice::Yield => 0,
         };
-        let area: f64 = c.0.iter().map(|s| s.stock.area()).sum();
+        let area: f64 =
+            c.0.iter()
+                .filter(|s| counts(s))
+                .map(|s| s.stock.area())
+                .sum();
         let cost: f64 = c.0.iter().map(|s| s.stock.cost).sum();
         (left, sheets, area, cost)
     };
@@ -418,7 +445,8 @@ fn optimize_block(
 
 /// Cut the open pieces of one block sheet by sheet: every stock size is
 /// packed with what is still open and the best sheet is kept, by yield or by
-/// number of pieces as `Settings::stock_choice` says.
+/// number of pieces as `Settings::stock_choice` says. Remnants go first when
+/// `Settings::remnants` says so.
 /// Returns the sheets and whatever could not be cut because stock ran out.
 fn cut_block(
     panels: &[Panel],
@@ -442,6 +470,13 @@ fn cut_block(
             let yield_ = packed.used_area / stock.area();
             let better = match &best {
                 None => true,
+                // A remnant that takes a piece goes before any new sheet.
+                Some((bi, _, _))
+                    if settings.remnants == RemnantUse::First
+                        && stock.remnant != stocks[*bi].remnant =>
+                {
+                    stock.remnant
+                }
                 Some((_, b, by)) => {
                     let higher_yield = yield_ > by + 1e-9;
                     let same_yield = (yield_ - by).abs() <= 1e-9;
@@ -616,6 +651,7 @@ mod tests {
             cost: 1000.0,
             availability,
             enabled: true,
+            remnant: false,
         }
     }
 
@@ -707,6 +743,7 @@ mod tests {
                 stock("064714", "KW90", 0.5, 968.0, 2456.0, 999),
                 stock("OTHER", "KW300", 0.5, 968.0, 612.0, 999),
             ]),
+            ..Catalog::default()
         };
         let solution = optimize(&[p], &catalog, &Settings::default());
         assert_valid(&solution);
@@ -988,6 +1025,128 @@ mod tests {
             .iter()
             .take(4)
             .all(|s| s.stock.code == "LONG" && s.placements.len() == 4));
+    }
+
+    fn remnant(id: &str, material: &str, w: f64, h: f64, quantity: u32) -> crate::remnant::Remnant {
+        crate::remnant::Remnant {
+            id: id.to_string(),
+            material: material.to_string(),
+            thickness: 0.5,
+            width: w,
+            height: h,
+            quantity,
+            enabled: true,
+            registered_on: String::new(),
+            source: String::new(),
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn remnants_are_cut_before_new_sheets() {
+        // Four 400 × 300 pieces. A 968 × 2062 sheet takes all of them; the
+        // remnant on hand takes two (2 × 400 + 3 = 803 ≤ 810).
+        let panels = [panel("P", 400.0, 300.0, 4, "KW90", 0.5)];
+        let catalog = |remnants: Vec<crate::remnant::Remnant>| Catalog {
+            inventory: Inventory::from_sheets(vec![stock("NEW", "KW90", 0.5, 968.0, 2062.0, 999)]),
+            remnants: RemnantStock::from_items(remnants).unwrap(),
+            ..Catalog::default()
+        };
+        let no_rotation = |remnants| Settings {
+            allow_rotation: false,
+            remnants,
+            ..Settings::default()
+        };
+
+        let without = optimize(&panels, &catalog(vec![]), &no_rotation(RemnantUse::First));
+        assert_eq!((without.total_sheets, without.remnant_sheets()), (1, 0));
+
+        let on_hand = vec![remnant("R-0001", "KW90", 810.0, 310.0, 1)];
+        let first = optimize(
+            &panels,
+            &catalog(on_hand.clone()),
+            &no_rotation(RemnantUse::First),
+        );
+        assert_valid(&first);
+        assert_eq!(first.pieces_placed, 4);
+        assert_eq!((first.total_sheets, first.remnant_sheets()), (2, 1));
+        let sheets = &first.materials[0].sheets;
+        assert!(sheets[0].stock.remnant, "the remnant is cut first");
+        assert_eq!(sheets[0].stock.code, "R-0001");
+        assert_eq!(sheets[0].stock.label(), "残材 KW90 0.5X810X310");
+        assert_eq!(sheets[0].placements.len(), 2);
+        assert_eq!(first.total_cost, 1000.0, "remnants cost nothing");
+
+        // Compared by yield the remnant still wins here (77% against 24%) …
+        let compare = optimize(
+            &panels,
+            &catalog(on_hand.clone()),
+            &no_rotation(RemnantUse::Compare),
+        );
+        assert_eq!(compare.remnant_sheets(), 1);
+        // … but a remnant that would be mostly wasted loses to the new sheet
+        // unless remnants go first.
+        let big = vec![remnant("R-0002", "KW90", 900.0, 3000.0, 1)];
+        let compare = optimize(
+            &panels,
+            &catalog(big.clone()),
+            &no_rotation(RemnantUse::Compare),
+        );
+        assert_eq!((compare.total_sheets, compare.remnant_sheets()), (1, 0));
+        let first = optimize(
+            &panels,
+            &catalog(big.clone()),
+            &no_rotation(RemnantUse::First),
+        );
+        assert_valid(&first);
+        assert_eq!((first.total_sheets, first.remnant_sheets()), (1, 1));
+        // Switched off, remnants are not touched.
+        let off = optimize(&panels, &catalog(big), &no_rotation(RemnantUse::Off));
+        assert_eq!((off.total_sheets, off.remnant_sheets()), (1, 0));
+    }
+
+    #[test]
+    fn a_remnant_is_used_only_as_often_as_it_is_on_hand() {
+        let panels = [panel("P", 400.0, 300.0, 6, "KW-90", 0.5)];
+        let mut unticked = remnant("R-0003", "KW90", 810.0, 310.0, 5);
+        unticked.enabled = false;
+        let catalog = Catalog {
+            materials: MaterialMap::from_json(r#"{"KW-90":"KW90"}"#).unwrap(),
+            remnants: RemnantStock::from_items(vec![
+                remnant("R-0001", "KW90", 810.0, 310.0, 2),
+                remnant("R-0002", "SECC", 810.0, 310.0, 9),
+                unticked,
+            ])
+            .unwrap(),
+            ..Catalog::default()
+        };
+        let settings = Settings {
+            allow_rotation: false,
+            ..Settings::default()
+        };
+        let solution = optimize(&panels, &catalog, &settings);
+        assert_valid(&solution);
+        assert_eq!(solution.pieces_placed, 6);
+        // Two remnant pieces take four panels; the rest goes to the standard sheet.
+        assert_eq!(solution.remnant_sheets(), 2);
+        let block = &solution.materials[0];
+        assert!(block
+            .sheets
+            .iter()
+            .filter(|s| s.stock.remnant)
+            .all(|s| s.stock.code == "R-0001"));
+        assert_eq!(block.sheets.iter().filter(|s| !s.stock.remnant).count(), 1);
+        assert_eq!(material_blocks(&panels, &catalog)[0].remnant_pieces, 2);
+
+        // With no sheet size at all, panels a remnant cannot take stay unplaced.
+        let none = Settings {
+            default_sheet: None,
+            ..settings
+        };
+        let solution = optimize(&panels, &catalog, &none);
+        assert_valid(&solution);
+        assert_eq!(solution.pieces_placed, 4);
+        assert_eq!(solution.materials[0].unplaced[0].quantity, 2);
     }
 
     #[test]

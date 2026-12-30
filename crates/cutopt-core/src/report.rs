@@ -216,6 +216,16 @@ pub fn offcut_tsv(solution: &Solution) -> String {
     out
 }
 
+/// How many remnants from stock the plan cuts from, wrapped in the given
+/// text. Empty when it uses none. The sheet count next to it is then the new
+/// sheets only.
+fn remnant_note(solution: &Solution, before: &str, after: &str) -> String {
+    match solution.remnant_sheets() {
+        0 => String::new(),
+        n => format!("{before}{n}{after}"),
+    }
+}
+
 fn unplaced_total(solution: &Solution) -> u32 {
     solution
         .materials
@@ -274,8 +284,9 @@ pub fn text_summary(solution: &Solution) -> String {
     }
     let _ = writeln!(
         out,
-        "合計: 鋼板 {}枚 / 配置 {}/{} / 歩留まり {} / 材料費 {}",
-        solution.total_sheets,
+        "合計: 鋼板 {}枚{} / 配置 {}/{} / 歩留まり {} / 材料費 {}",
+        solution.total_sheets - solution.remnant_sheets(),
+        remnant_note(solution, " + 残材 ", "枚"),
         solution.pieces_placed,
         solution.pieces_requested,
         pct(solution.efficiency),
@@ -495,21 +506,23 @@ pub fn report_body(solution: &Solution, title: &str) -> String {
     h.push_str(r#"<div class="report">"#);
     let _ = write!(
         h,
-        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {} ・ アルゴリズム {} ・ 鋼板の選び方 {}</div>"#,
+        r#"<h1>{}</h1><div class="sub">切断代 {}mm ・ 端部余白 {}mm ・ 回転 {} ・ アルゴリズム {} ・ 鋼板の選び方 {} ・ {}</div>"#,
         esc(title),
         fmt_mm(s.kerf),
         fmt_mm(s.edge_margin),
         if s.allow_rotation { "可" } else { "不可" },
         esc(s.algorithm.label()),
-        esc(s.stock_choice.label())
+        esc(s.stock_choice.label()),
+        esc(s.remnants.label())
     );
 
     let unplaced = unplaced_total(solution);
     let _ = write!(
         h,
-        r#"<div class="cards"><div class="card"><b>{}</b><span>歩留まり</span></div><div class="card"><b>{}</b><span>使用鋼板(枚)</span></div><div class="card"><b>{} / {}</b><span>配置済み / 必要数</span></div><div class="card"><b{}>{}</b><span>未配置</span></div><div class="card"><b>{}</b><span>材料費</span></div></div>"#,
+        r#"<div class="cards"><div class="card"><b>{}</b><span>歩留まり</span></div><div class="card"><b>{}</b><span>使用鋼板(枚){}</span></div><div class="card"><b>{} / {}</b><span>配置済み / 必要数</span></div><div class="card"><b{}>{}</b><span>未配置</span></div><div class="card"><b>{}</b><span>材料費</span></div></div>"#,
         pct(solution.efficiency),
-        solution.total_sheets,
+        solution.total_sheets - solution.remnant_sheets(),
+        remnant_note(solution, " ・ ほかに残材 ", "枚"),
         solution.pieces_placed,
         solution.pieces_requested,
         if unplaced > 0 { r#" class="bad""# } else { "" },
